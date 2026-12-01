@@ -1,0 +1,45 @@
+# hirsel.ai/bitpack
+
+Bit-level wire packer, bounded integers, byte-aligned cursors, DWARF 5 LEB128 and zig-zag varints, quantized `f32` values, smallest-three unit quaternions, and baseline deltas for realtime game state in Hirsel.
+
+Pure Hirsel, `authority: []`, depending only on `std@1`.
+
+## Wire layout
+
+Bits are packed little-endian (LSB-first) within 32-bit words, matching Yojimbo's `BitWriter`: bit 0 is the least-significant bit of byte 0, and bits `0..32` form the first little-endian `u32` word via `list.put_word_le` / `list.word_le`. `finish` flushes trailing bits zero-padded to whole bytes. Every past-end read returns `Error(Truncated)` and latches the reader failed—never panicking and never returning zero.
+
+## Example
+
+```hirsel
+let mut w = bitpack.writer()
+bitpack.write_bool(mut w, true)
+bitpack.write_int(mut w, 42, -100, 100)?
+bitpack.write_float(mut w, 12.34, -100.0, 100.0, 0.01)?
+bitpack.write_quat(mut w, bitpack.quat(0.0, 0.0, 0.0, 1.0), 10)?
+bitpack.write_delta_int(mut w, 105, 100, 0, 10000, 4)?
+let packet = bitpack.finish(take w)
+
+let mut r = bitpack.reader(packet)
+let active = bitpack.read_bool(mut r)?
+let score = bitpack.read_int(mut r, -100, 100)?
+let pos = bitpack.read_float(mut r, -100.0, 100.0, 0.01)?
+let rot = bitpack.read_quat(mut r, 10)?
+let hp = bitpack.read_delta_int(mut r, 100, 0, 10000, 4)?
+```
+
+## Modules
+
+- `error.hirsel` — `Error` refusals and `bits_required` helpers.
+- `stream.hirsel` — `Writer`, `Reader`, 32-bit LE word bit packing, `reader_bits`.
+- `model.hirsel` — Named symbol `Model` (`write_symbol`/`read_symbol`, fixed-width v1 backend ready for rANS).
+- `bounded.hirsel` — `write_bool`/`read_bool`, `write_int`/`read_int`, `write_uint`/`read_uint` (and `*_model` variants).
+- `aligned.hirsel` — `write_align`/`read_align`, `write_bytes`/`read_bytes`, `u8`/`u16`/`u24`/`u32`/`u48`/`u64`/`i16`/`i32`/`i64`/`f32`/`f64`, and standalone `ByteWriter`/`ByteReader` cursors.
+- `varint.hirsel` — DWARF 5 §7.6 ULEB128 and SLEB128, plus zig-zag signed varints on both bit streams and byte cursors.
+- `quant.hirsel` — `FloatSpec`, `write_float`/`read_float` with round-trip error `<= res / 2`.
+- `quat.hirsel` — Smallest-three `Quat` packing (`write_quat`/`read_quat`) with per-component and unit-length error `<= step`.
+- `delta.hirsel` — 1-bit changed/unchanged baseline flags and tiered small-delta bounded integers.
+- `laws.hirsel` — `std.prop` property laws covering round trips, bit-width oracle, quantization error, quaternion accuracy, baseline savings, and bit-granular truncation.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

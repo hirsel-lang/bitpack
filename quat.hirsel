@@ -1,0 +1,300 @@
+// Smallest-three unit quaternion packing.
+//
+// Drops the largest-magnitude component, writes its 2-bit index (0=x, 1=y, 2=z, 3=w),
+// negates if needed so the dropped component is non-negative, and quantizes the
+// remaining three components in [-1/sqrt(2), 1/sqrt(2)] at `bits_per_component` bits each.
+const INV_SQRT2: f64 = 0.707106781186547524400844362104849039
+
+const QUAT_RANGE: f64 = 1.414213562373095048801688724209698079
+
+const MIN_QUAT_BITS: u32 = 4
+
+const MAX_QUAT_BITS: u32 = 24
+
+/// A 3D rotation quaternion `(x, y, z, w)`.
+pub type Quat {
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32
+}
+
+/// Constructs a `Quat`.
+pub fn quat(x: f32, y: f32, z: f32, w: f32) -> Quat noalloc {
+    Quat(x, y, z, w)
+}
+
+/// Quantization step `sqrt(2) / (2^bits - 1)` for smallest-three encoding.
+/// Refuses bit counts outside `4..=24` with `InvalidBitCount`.
+pub fn quat_step(bits_per_component: u32) -> Result[f32, Error] noalloc {
+    if bits_per_component < MIN_QUAT_BITS || bits_per_component > MAX_QUAT_BITS {
+        return Error(InvalidBitCount)
+    }
+    let max_q: u64 = (1u64 << int.widen(bits_per_component)) - 1
+    Ok(float.narrow(QUAT_RANGE / float.from_int(max_q)))
+}
+
+/// Total wire bits used by `write_quat`: `2 + 3 * bits_per_component`.
+pub fn quat_total_bits(bits_per_component: u32) -> Result[u32, Error] noalloc {
+    if bits_per_component < MIN_QUAT_BITS || bits_per_component > MAX_QUAT_BITS {
+        return Error(InvalidBitCount)
+    }
+    Ok(2 + 3 * bits_per_component)
+}
+
+fn dequant_comp(q: u32, max_q_f: f64) -> f64 noalloc {
+    let q_f: f64 = float.from_int(q)
+    (q_f / max_q_f) * QUAT_RANGE - INV_SQRT2
+}
+
+fn quant_floor(v: f64, max_q: u32, max_q_f: f64) -> u32 noalloc {
+    let clamped = if float.lt(v, -INV_SQRT2) {
+        -INV_SQRT2
+    } else if float.gt(v, INV_SQRT2) {
+        INV_SQRT2
+    } else {
+        v
+    }
+    let scaled = ((clamped + INV_SQRT2) / QUAT_RANGE) * max_q_f
+    let floored = float.floor(scaled)
+    if float.lt(floored, 0.0) {
+        return 0
+    }
+    let conv: Result[u32, FloatError] = float.to_int(floored)
+    match conv {
+        Ok(val) => if val > max_q {
+            max_q
+        } else {
+            val
+        },
+        Error(_) => max_q,
+    }
+}
+
+fn quant_nearest(v: f64, max_q: u32, max_q_f: f64) -> u32 noalloc {
+    let clamped = if float.lt(v, -INV_SQRT2) {
+        -INV_SQRT2
+    } else if float.gt(v, INV_SQRT2) {
+        INV_SQRT2
+    } else {
+        v
+    }
+    let scaled = ((clamped + INV_SQRT2) / QUAT_RANGE) * max_q_f
+    let rounded = float.floor(scaled + 0.5)
+    if float.lt(rounded, 0.0) {
+        return 0
+    }
+    let conv: Result[u32, FloatError] = float.to_int(rounded)
+    match conv {
+        Ok(val) => if val > max_q {
+            max_q
+        } else {
+            val
+        },
+        Error(_) => max_q,
+    }
+}
+
+fn max4(a: f64, b: f64, c: f64, d: f64) -> f64 noalloc {
+    let ab = if float.gt(a, b) {
+        a
+    } else {
+        b
+    }
+    let cd = if float.gt(c, d) {
+        c
+    } else {
+        d
+    }
+    if float.gt(ab, cd) {
+        ab
+    } else {
+        cd
+    }
+}
+
+fn candidate_error(a0: f64, b0: f64, c0: f64, d0: f64, qa: u32, qb: u32, qc: u32, max_q_f: f64) ->
+    f64 noalloc {
+    let va = dequant_comp(qa, max_q_f)
+    let vb = dequant_comp(qb, max_q_f)
+    let vc = dequant_comp(qc, max_q_f)
+    let sum_sq = va * va + vb * vb + vc * vc
+    if float.gt(sum_sq, 1.0) {
+        return 10.0
+    }
+    let vd = float.sqrt(1.0 - sum_sq)
+    max4(float.abs(va - a0), float.abs(vb - b0), float.abs(vc - c0), float.abs(vd - d0))
+}
+
+fn canonical_quat_components(q: Quat) -> Result[(u32, f64, f64, f64, f64), Error] noalloc {
+    if !is_finite_f32(q.x) || !is_finite_f32(q.y) || !is_finite_f32(q.z) || !is_finite_f32(q.w) {
+        return Error(NonFinite)
+    }
+    let x = float.widen(q.x)
+    let y = float.widen(q.y)
+    let z = float.widen(q.z)
+    let w = float.widen(q.w)
+    let norm_sq = x * x + y * y + z * z + w * w
+    if !is_finite_f64(norm_sq) || !float.gt(norm_sq, 0.0) {
+        return Error(ZeroQuaternion)
+    }
+    let inv = 1.0 / float.sqrt(norm_sq)
+    let nx = x * inv
+    let ny = y * inv
+    let nz = z * inv
+    let nw = w * inv
+    let ax = float.abs(nx)
+    let ay = float.abs(ny)
+    let az = float.abs(nz)
+    let aw = float.abs(nw)
+    let mut largest: u32 = 0
+    let mut max_abs = ax
+    if float.gt(ay, max_abs) {
+        largest = 1
+        max_abs = ay
+    }
+    if float.gt(az, max_abs) {
+        largest = 2
+        max_abs = az
+    }
+    if float.gt(aw, max_abs) {
+        largest = 3
+    }
+    let dropped_raw = if largest == 0 {
+        nx
+    } else if largest == 1 {
+        ny
+    } else if largest == 2 {
+        nz
+    } else {
+        nw
+    }
+    let sign: f64 = if float.lt(dropped_raw, 0.0) {
+        -1.0
+    } else {
+        1.0
+    }
+    let sx = nx * sign
+    let sy = ny * sign
+    let sz = nz * sign
+    let sw = nw * sign
+    if largest == 0 {
+        Ok((0u32, sy, sz, sw, sx))
+    } else if largest == 1 {
+        Ok((1u32, sx, sz, sw, sy))
+    } else if largest == 2 {
+        Ok((2u32, sx, sy, sw, sz))
+    } else {
+        Ok((3u32, sx, sy, sz, sw))
+    }
+}
+
+/// Encodes a quaternion using smallest-three compression with `bits_per_component` (`4..=24`).
+/// Refuses non-finite components with `NonFinite`, zero-length quaternions with
+/// `ZeroQuaternion`, and invalid bit counts with `InvalidBitCount`.
+pub fn write_quat(mut w: Writer, q: Quat, bits_per_component: u32) -> Result[(), Error] {
+    if bits_per_component < MIN_QUAT_BITS || bits_per_component > MAX_QUAT_BITS {
+        return Error(InvalidBitCount)
+    }
+    let (largest, a0, b0, c0, d0) = canonical_quat_components(q)?
+    let max_q: u32 = int.truncate((1u64 << int.widen(bits_per_component)) - 1)
+    let max_q_f: f64 = float.from_int(max_q)
+    let step = QUAT_RANGE / max_q_f
+    let mut qa = quant_nearest(a0, max_q, max_q_f)
+    let mut qb = quant_nearest(b0, max_q, max_q_f)
+    let mut qc = quant_nearest(c0, max_q, max_q_f)
+    let mut best_err = candidate_error(a0, b0, c0, d0, qa, qb, qc, max_q_f)
+    // Near the (0.5, 0.5, 0.5, 0.5) corner, independent nearest rounding on all three
+    // kept components can push the reconstructed dropped component past 1 step. Testing
+    // the 8 corners of the enclosing quantization cell guarantees max error <= step.
+    if float.gt(best_err, 0.5 * step) {
+        let fa = quant_floor(a0, max_q, max_q_f)
+        let fb = quant_floor(b0, max_q, max_q_f)
+        let fc = quant_floor(c0, max_q, max_q_f)
+        let ha = if fa < max_q {
+            fa + 1
+        } else {
+            fa
+        }
+        let hb = if fb < max_q {
+            fb + 1
+        } else {
+            fb
+        }
+        let hc = if fc < max_q {
+            fc + 1
+        } else {
+            fc
+        }
+        for ia in 0u32 .. 2 {
+            let ca = if ia == 0 {
+                fa
+            } else {
+                ha
+            }
+            for ib in 0u32 .. 2 {
+                let cb = if ib == 0 {
+                    fb
+                } else {
+                    hb
+                }
+                for ic in 0u32 .. 2 {
+                    let cc = if ic == 0 {
+                        fc
+                    } else {
+                        hc
+                    }
+                    let err = candidate_error(a0, b0, c0, d0, ca, cb, cc, max_q_f)
+                    if float.lt(err, best_err) {
+                        best_err = err
+                        qa = ca
+                        qb = cb
+                        qc = cc
+                    }
+                }
+            }
+        }
+    }
+    write_bits_unchecked(mut w, int.widen(largest), 2)
+    write_bits_unchecked(mut w, int.widen(qa), bits_per_component)
+    write_bits_unchecked(mut w, int.widen(qb), bits_per_component)
+    write_bits_unchecked(mut w, int.widen(qc), bits_per_component)
+    Ok(())
+}
+
+/// Decodes a smallest-three unit quaternion with `bits_per_component` (`4..=24`).
+/// Refuses invalid bit counts with `InvalidBitCount`, past-end reads with `Truncated`,
+/// and corrupt payloads whose squared kept components exceed `1.0` with `OutOfRange`.
+pub fn read_quat(mut r: Reader, bits_per_component: u32) -> Result[Quat, Error] noalloc {
+    if bits_per_component < MIN_QUAT_BITS || bits_per_component > MAX_QUAT_BITS {
+        return Error(InvalidBitCount)
+    }
+    let largest = read_bits(mut r, 2)?
+    let qa = read_bits(mut r, bits_per_component)?
+    let qb = read_bits(mut r, bits_per_component)?
+    let qc = read_bits(mut r, bits_per_component)?
+    let max_q: u32 = int.truncate((1u64 << int.widen(bits_per_component)) - 1)
+    let max_q_f: f64 = float.from_int(max_q)
+    let va = dequant_comp(qa, max_q_f)
+    let vb = dequant_comp(qb, max_q_f)
+    let vc = dequant_comp(qc, max_q_f)
+    let sum_sq = va * va + vb * vb + vc * vc
+    if float.gt(sum_sq, 1.0) {
+        r.failed = true
+        return Error(OutOfRange)
+    }
+    let vd = float.sqrt(1.0 - sum_sq)
+    let fa = float.narrow(va)
+    let fb = float.narrow(vb)
+    let fc = float.narrow(vc)
+    let fd = float.narrow(vd)
+    if largest == 0 {
+        Ok(Quat(x: fd, y: fa, z: fb, w: fc))
+    } else if largest == 1 {
+        Ok(Quat(x: fa, y: fd, z: fb, w: fc))
+    } else if largest == 2 {
+        Ok(Quat(x: fa, y: fb, z: fd, w: fc))
+    } else {
+        Ok(Quat(x: fa, y: fb, z: fc, w: fd))
+    }
+}

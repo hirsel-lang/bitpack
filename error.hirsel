@@ -1,0 +1,50 @@
+/// Refusal reasons returned by bit-level and byte-aligned packing operations.
+pub type Error: key = Truncated | NonZeroPadding | OutOfRange | InvalidRange | NonFinite
+    | InvalidResolution | InvalidBitCount | Overflow | ZeroQuaternion
+
+/// Minimum number of bits needed to represent any unsigned integer in `0..=range`.
+/// Equals `ceil(log2(range + 1))`, with `bits_required(0) == 0`.
+pub fn bits_required(range: u64) -> u32 noalloc {
+    if range == 0 {
+        0
+    } else {
+        64 - int.leading_zeros(range)
+    }
+}
+
+/// Minimum number of bits needed to represent any unsigned 32-bit integer in `0..=range`.
+pub fn bits_required_u32(range: u32) -> u32 noalloc {
+    if range == 0 {
+        0
+    } else {
+        32 - int.leading_zeros(range)
+    }
+}
+
+/// Minimum number of bits needed to represent a signed integer in `[min, max]`.
+/// Refuses `min > max` with `InvalidRange`.
+pub fn bits_required_range(min: i64, max: i64) -> Result[u32, Error] noalloc {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    let umin: u64 = int.truncate(min)
+    let umax: u64 = int.truncate(max)
+    Ok(bits_required(int.wrapping_sub(umax, umin)))
+}
+
+/// Minimum number of bits needed to represent an unsigned integer in `[min, max]`.
+/// Refuses `min > max` with `InvalidRange`.
+pub fn bits_required_uint_range(min: u64, max: u64) -> Result[u32, Error] noalloc {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    Ok(bits_required(max - min))
+}
+
+fn is_finite_f32(x: f32) -> bool noalloc {
+    (float.to_bits32(x) & 0x7F800000u32) != 0x7F800000u32
+}
+
+fn is_finite_f64(x: f64) -> bool noalloc {
+    (float.to_bits64(x) & 0x7FF0000000000000u64) != 0x7FF0000000000000u64
+}

@@ -1,0 +1,77 @@
+// Symbol-level coding against a named field Model (MOONSHOT-ALGOS §A7).
+//
+// Each Model names a field kind (`id`) and its closed symbol alphabet `0..=max_symbol`.
+// The v1 backend maps each model to a fixed width of `bits_required(max_symbol)` bits.
+// A later rANS backend maps the same Model id to a frequency table without changing
+// any call site.
+/// Identifies a field kind and its valid unsigned symbol alphabet `0..=max_symbol`.
+pub opaque type Model: key {
+    id: u32,
+    max_symbol: u64,
+    bits: u32
+}
+
+/// Builds a symbol model for field kind `id` with valid symbols `0..=max_symbol`.
+pub fn model(id: u32, max_symbol: u64) -> Model noalloc {
+    Model(id, max_symbol, bits: bits_required(max_symbol))
+}
+
+/// Builds a symbol model for field kind `id` covering all `bits`-wide symbols (`0..=64`).
+/// Refuses `bits > 64` with `InvalidBitCount`.
+pub fn model_bits(id: u32, bits: u32) -> Result[Model, Error] noalloc {
+    if bits > 64 {
+        return Error(InvalidBitCount)
+    }
+    let max_symbol: u64 = if bits == 0 {
+        0
+    } else if bits == 64 {
+        0xFFFFFFFFFFFFFFFFu64
+    } else {
+        (1u64 << int.widen(bits)) - 1
+    }
+    Ok(Model(id, max_symbol, bits))
+}
+
+/// Field kind identifier carried by `m`.
+pub fn model_id(m: Model) -> u32 noalloc {
+    m.id
+}
+
+/// Largest valid symbol accepted by `m` (alphabet is `0..=model_max(m)`).
+pub fn model_max(m: Model) -> u64 noalloc {
+    m.max_symbol
+}
+
+/// Fixed wire bit width of `m` under the fixed-width backend.
+pub fn model_width(m: Model) -> u32 noalloc {
+    m.bits
+}
+
+/// Writes `value` under `m`. Refuses `value > model_max(m)` at write time with
+/// `OutOfRange` without writing any bits.
+pub fn write_symbol(mut w: Writer, value: u64, m: Model) -> Result[(), Error] {
+    if value > m.max_symbol {
+        return Error(OutOfRange)
+    }
+    if m.bits == 0 {
+        return Ok(())
+    }
+    write_bits64(mut w, value, m.bits)
+}
+
+/// Reads a symbol under `m`. Refuses past-end reads with `Truncated` and decoded
+/// symbols above `model_max(m)` with `OutOfRange`.
+pub fn read_symbol(mut r: Reader, m: Model) -> Result[u64, Error] noalloc {
+    if r.failed {
+        return Error(Truncated)
+    }
+    if m.bits == 0 {
+        return Ok(0u64)
+    }
+    let value = read_bits64(mut r, m.bits)?
+    if value > m.max_symbol {
+        r.failed = true
+        return Error(OutOfRange)
+    }
+    Ok(value)
+}

@@ -1,0 +1,217 @@
+// Variable-length integer encodings:
+// - Unsigned LEB128 (DWARF 5 §7.6, Figure 7.22)
+// - Signed LEB128 (DWARF 5 §7.6, Figure 7.23)
+// - Zig-zag signed varints (zig-zag map to u64 followed by ULEB128)
+/// Maps a signed `i64` to an unsigned `u64` so small magnitudes have small
+/// unsigned values: 0 -> 0, -1 -> 1, 1 -> 2, -2 -> 3, ...
+pub fn zigzag_encode(n: i64) -> u64 noalloc {
+    let u: u64 = int.truncate(n)
+    let sign: u64 = int.truncate(n >> 63i64)
+    (u << 1) ^ sign
+}
+
+/// Inverse of `zigzag_encode`.
+pub fn zigzag_decode(z: u64) -> i64 noalloc {
+    let shifted = z >> 1
+    let mask = int.wrapping_neg(z & 1)
+    int.truncate(shifted ^ mask)
+}
+
+/// Exact number of bytes ULEB128 uses for `value` (`1..=10`).
+pub fn uleb128_len(value: u64) -> u64 noalloc {
+    let mut v = value
+    let mut n: u64 = 1
+    while v >= 128 {
+        v >>= 7
+        n += 1
+    }
+    n
+}
+
+/// Exact number of bytes SLEB128 uses for `value` (`1..=10`).
+pub fn sleb128_len(value: i64) -> u64 noalloc {
+    let mut v = value
+    let mut n: u64 = 0
+    loop {
+        let byte: u8 = int.truncate(v & 0x7Fi64)
+        v >>= 7i64
+        n += 1
+        let sign_bit = (byte & 0x40u8) != 0
+        if (v == 0 && !sign_bit) || (v == -1 && sign_bit) {
+            return n
+        }
+    }
+}
+
+/// Writes an unsigned 64-bit integer in DWARF 5 §7.6 ULEB128 format.
+pub fn write_uleb128(mut w: Writer, value: u64) {
+    let mut v = value
+    while v >= 128 {
+        let byte: u8 = int.truncate((v & 0x7Fu64) | 0x80u64)
+        write_u8(mut w, byte)
+        v >>= 7
+    }
+    let last: u8 = int.truncate(v)
+    write_u8(mut w, last)
+}
+
+/// Reads an unsigned 64-bit integer in DWARF 5 §7.6 ULEB128 format.
+/// Refuses past-end reads with `Truncated` and values exceeding 64 bits with `Overflow`.
+pub fn read_uleb128(mut r: Reader) -> Result[u64, Error] noalloc {
+    let mut result: u64 = 0
+    for i in 0u64 .. 10 {
+        let byte = read_u8(mut r)?
+        if i == 9 && byte > 1 {
+            r.failed = true
+            return Error(Overflow)
+        }
+        let chunk: u64 = int.widen(byte & 0x7Fu8)
+        result |= chunk << (i * 7)
+        if byte < 128 {
+            return Ok(result)
+        }
+    }
+    r.failed = true
+    Error(Overflow)
+}
+
+/// Writes a signed 64-bit integer in DWARF 5 §7.6 SLEB128 format.
+pub fn write_sleb128(mut w: Writer, value: i64) {
+    let mut v = value
+    loop {
+        let low: u8 = int.truncate(v & 0x7Fi64)
+        v >>= 7i64
+        let sign_bit = (low & 0x40u8) != 0
+        if (v == 0 && !sign_bit) || (v == -1 && sign_bit) {
+            write_u8(mut w, low)
+            return
+        }
+        write_u8(mut w, low | 0x80u8)
+    }
+}
+
+/// Reads a signed 64-bit integer in DWARF 5 §7.6 SLEB128 format.
+/// Refuses past-end reads with `Truncated` and values exceeding 64 bits with `Overflow`.
+pub fn read_sleb128(mut r: Reader) -> Result[i64, Error] noalloc {
+    let mut result: u64 = 0
+    for i in 0u64 .. 10 {
+        let byte = read_u8(mut r)?
+        let shift = i * 7
+        if i == 9 {
+            if byte != 0x00u8 && byte != 0x7Fu8 {
+                r.failed = true
+                return Error(Overflow)
+            }
+            let top: u64 = int.widen(byte & 1u8)
+            result |= top << 63
+            return Ok(int.truncate(result))
+        }
+        let chunk: u64 = int.widen(byte & 0x7Fu8)
+        result |= chunk << shift
+        if byte < 128 {
+            if (byte & 0x40u8) != 0 {
+                result |= (~0u64) << (shift + 7)
+            }
+            return Ok(int.truncate(result))
+        }
+    }
+    r.failed = true
+    Error(Overflow)
+}
+
+/// Writes a signed 64-bit integer as zig-zag ULEB128.
+pub fn write_zigzag(mut w: Writer, value: i64) {
+    write_uleb128(mut w, zigzag_encode(value))
+}
+
+/// Reads a signed 64-bit integer encoded as zig-zag ULEB128.
+pub fn read_zigzag(mut r: Reader) -> Result[i64, Error] noalloc {
+    let z = read_uleb128(mut r)?
+    Ok(zigzag_decode(z))
+}
+
+// --- ByteWriter / ByteReader varints ---
+/// Appends a DWARF 5 §7.6 ULEB128 unsigned integer to `ByteWriter`.
+pub fn bw_put_uleb128(mut w: ByteWriter, value: u64) {
+    let mut v = value
+    while v >= 128 {
+        let byte: u8 = int.truncate((v & 0x7Fu64) | 0x80u64)
+        bw_put_u8(mut w, byte)
+        v >>= 7
+    }
+    let last: u8 = int.truncate(v)
+    bw_put_u8(mut w, last)
+}
+
+/// Reads a DWARF 5 §7.6 ULEB128 unsigned integer from `ByteReader`.
+pub fn br_read_uleb128(mut r: ByteReader) -> Result[u64, Error] noalloc {
+    let mut result: u64 = 0
+    for i in 0u64 .. 10 {
+        let byte = br_read_u8(mut r)?
+        if i == 9 && byte > 1 {
+            r.failed = true
+            return Error(Overflow)
+        }
+        let chunk: u64 = int.widen(byte & 0x7Fu8)
+        result |= chunk << (i * 7)
+        if byte < 128 {
+            return Ok(result)
+        }
+    }
+    r.failed = true
+    Error(Overflow)
+}
+
+/// Appends a DWARF 5 §7.6 SLEB128 signed integer to `ByteWriter`.
+pub fn bw_put_sleb128(mut w: ByteWriter, value: i64) {
+    let mut v = value
+    loop {
+        let low: u8 = int.truncate(v & 0x7Fi64)
+        v >>= 7i64
+        let sign_bit = (low & 0x40u8) != 0
+        if (v == 0 && !sign_bit) || (v == -1 && sign_bit) {
+            bw_put_u8(mut w, low)
+            return
+        }
+        bw_put_u8(mut w, low | 0x80u8)
+    }
+}
+
+/// Reads a DWARF 5 §7.6 SLEB128 signed integer from `ByteReader`.
+pub fn br_read_sleb128(mut r: ByteReader) -> Result[i64, Error] noalloc {
+    let mut result: u64 = 0
+    for i in 0u64 .. 10 {
+        let byte = br_read_u8(mut r)?
+        let shift = i * 7
+        if i == 9 {
+            if byte != 0x00u8 && byte != 0x7Fu8 {
+                r.failed = true
+                return Error(Overflow)
+            }
+            let top: u64 = int.widen(byte & 1u8)
+            result |= top << 63
+            return Ok(int.truncate(result))
+        }
+        let chunk: u64 = int.widen(byte & 0x7Fu8)
+        result |= chunk << shift
+        if byte < 128 {
+            if (byte & 0x40u8) != 0 {
+                result |= (~0u64) << (shift + 7)
+            }
+            return Ok(int.truncate(result))
+        }
+    }
+    r.failed = true
+    Error(Overflow)
+}
+
+/// Appends a zig-zag signed varint to `ByteWriter`.
+pub fn bw_put_zigzag(mut w: ByteWriter, value: i64) {
+    bw_put_uleb128(mut w, zigzag_encode(value))
+}
+
+/// Reads a zig-zag signed varint from `ByteReader`.
+pub fn br_read_zigzag(mut r: ByteReader) -> Result[i64, Error] noalloc {
+    let z = br_read_uleb128(mut r)?
+    Ok(zigzag_decode(z))
+}

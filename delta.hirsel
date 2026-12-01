@@ -1,0 +1,361 @@
+// Baseline delta encoding:
+// - 1-bit changed/unchanged presence flags against a baseline
+// - Bounded-integer deltas where small changes use `2 + small_bits` bits and large
+//   changes fall back to `2 + bits_required(max - min)` bits.
+/// Writes a 1-bit presence flag (`0` = unchanged, `1` = changed).
+pub fn write_changed(mut w: Writer, changed: bool) {
+    write_bool(mut w, changed)
+}
+
+/// Reads a 1-bit presence flag (`false` = unchanged, `true` = changed).
+pub fn read_changed(mut r: Reader) -> Result[bool, Error] noalloc {
+    read_bool(mut r)
+}
+
+/// Encodes `value` in `[min, max]` against `baseline`: 1 bit if unchanged,
+/// otherwise 1 bit followed by `write_int(value, min, max)`.
+pub fn write_baseline_int(mut w: Writer, value: i64, baseline: i64, min: i64, max: i64) -> Result[
+    (), Error] {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if value < min || value > max || baseline < min || baseline > max {
+        return Error(OutOfRange)
+    }
+    if value == baseline {
+        write_changed(mut w, false)
+        return Ok(())
+    }
+    write_changed(mut w, true)
+    write_int(mut w, value, min, max)
+}
+
+/// Decodes a baseline-encoded signed integer in `[min, max]`.
+pub fn read_baseline_int(mut r: Reader, baseline: i64, min: i64, max: i64) -> Result[i64,
+    Error] noalloc {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if baseline < min || baseline > max {
+        return Error(OutOfRange)
+    }
+    let changed = read_changed(mut r)?
+    if !changed {
+        return Ok(baseline)
+    }
+    read_int(mut r, min, max)
+}
+
+/// Encodes `value` in `[min, max]` against `baseline`: 1 bit if unchanged,
+/// otherwise 1 bit followed by `write_uint(value, min, max)`.
+pub fn write_baseline_uint(mut w: Writer, value: u64, baseline: u64, min: u64, max: u64) -> Result[
+    (), Error] {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if value < min || value > max || baseline < min || baseline > max {
+        return Error(OutOfRange)
+    }
+    if value == baseline {
+        write_changed(mut w, false)
+        return Ok(())
+    }
+    write_changed(mut w, true)
+    write_uint(mut w, value, min, max)
+}
+
+/// Decodes a baseline-encoded unsigned integer in `[min, max]`.
+pub fn read_baseline_uint(mut r: Reader, baseline: u64, min: u64, max: u64) -> Result[u64,
+    Error] noalloc {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if baseline < min || baseline > max {
+        return Error(OutOfRange)
+    }
+    let changed = read_changed(mut r)?
+    if !changed {
+        return Ok(baseline)
+    }
+    read_uint(mut r, min, max)
+}
+
+/// Encodes a quantized `f32` against `baseline`: 1 bit if equal to `baseline`,
+/// otherwise 1 bit followed by `write_float_spec`.
+pub fn write_baseline_float(mut w: Writer, value: f32, baseline: f32, min: f32, max: f32,
+    res: f32) -> Result[(), Error] {
+    let spec = float_spec(min, max, res)?
+    if !is_finite_f32(value) || !is_finite_f32(baseline) {
+        return Error(NonFinite)
+    }
+    if float.lt(value, min) || float.gt(value, max) || float.lt(baseline, min) || float.gt(baseline,
+        max) {
+        return Error(OutOfRange)
+    }
+    if float.eq(value, baseline) {
+        write_changed(mut w, false)
+        return Ok(())
+    }
+    write_changed(mut w, true)
+    write_float_spec(mut w, value, spec)
+}
+
+/// Decodes a baseline-encoded quantized `f32`.
+pub fn read_baseline_float(mut r: Reader, baseline: f32, min: f32, max: f32, res: f32) -> Result[
+    f32, Error] noalloc {
+    let spec = float_spec(min, max, res)?
+    if !is_finite_f32(baseline) {
+        return Error(NonFinite)
+    }
+    if float.lt(baseline, min) || float.gt(baseline, max) {
+        return Error(OutOfRange)
+    }
+    let changed = read_changed(mut r)?
+    if !changed {
+        return Ok(baseline)
+    }
+    read_float_spec(mut r, spec)
+}
+
+/// Encodes a smallest-three unit quaternion against `baseline`: 1 bit if bit-identical
+/// to `baseline`, otherwise 1 bit followed by `write_quat`.
+pub fn write_baseline_quat(mut w: Writer, value: Quat, baseline: Quat, bits_per_component: u32) ->
+    Result[(), Error] {
+    let _ = quat_total_bits(bits_per_component)?
+    let _ = canonical_quat_components(value)?
+    let _ = canonical_quat_components(baseline)?
+    if float.to_bits32(value.x) == float.to_bits32(baseline.x) && float.to_bits32(value.y) ==
+        float.to_bits32(baseline.y) && float.to_bits32(value.z) == float.to_bits32(baseline.z) &&
+        float.to_bits32(value.w) == float.to_bits32(baseline.w) {
+        write_changed(mut w, false)
+        return Ok(())
+    }
+    write_changed(mut w, true)
+    write_quat(mut w, value, bits_per_component)
+}
+
+/// Decodes a baseline-encoded smallest-three unit quaternion.
+pub fn read_baseline_quat(mut r: Reader, baseline: Quat, bits_per_component: u32) -> Result[Quat,
+    Error] noalloc {
+    let _ = quat_total_bits(bits_per_component)?
+    let _ = canonical_quat_components(baseline)?
+    let changed = read_changed(mut r)?
+    if !changed {
+        return Ok(baseline)
+    }
+    read_quat(mut r, bits_per_component)
+}
+
+/// Encodes a signed bounded integer against `baseline` under field kind `id`, using
+/// fewer bits for small deltas:
+/// - unchanged (`value == baseline`): 1 bit (`0`);
+/// - small delta (`1 <= |value - baseline| <= 2^(small_bits - 1)` when `0 < small_bits < full_bits`):
+///   2 bits (`1, 0`) + `small_bits` symbol;
+/// - large delta: 2 bits (`1, 1`) + `full_bits` symbol (or 1 bit + `full_bits` when `small_bits == 0`
+///   or `small_bits >= full_bits`).
+pub fn write_delta_int_model(mut w: Writer, value: i64, baseline: i64, min: i64, max: i64,
+    small_bits: u32, id: u32) -> Result[(), Error] {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if small_bits > 63 {
+        return Error(InvalidBitCount)
+    }
+    if value < min || value > max || baseline < min || baseline > max {
+        return Error(OutOfRange)
+    }
+    if value == baseline {
+        write_changed(mut w, false)
+        return Ok(())
+    }
+    write_changed(mut w, true)
+    let umin: u64 = int.truncate(min)
+    let umax: u64 = int.truncate(max)
+    let full_bits = bits_required(int.wrapping_sub(umax, umin))
+    if small_bits == 0 || small_bits >= full_bits {
+        return write_int_model(mut w, value, min, max, id)
+    }
+    let uval: u64 = int.truncate(value)
+    let ubase: u64 = int.truncate(baseline)
+    let neg = value < baseline
+    let mag: u64 = if neg {
+        int.wrapping_sub(ubase, uval)
+    } else {
+        int.wrapping_sub(uval, ubase)
+    }
+    let max_small_mag: u64 = 1u64 << int.widen(small_bits - 1)
+    if mag <= max_small_mag {
+        write_bool(mut w, false)
+        let code: u64 = ((mag - 1) << 1) | if neg {
+            1u64
+        } else {
+            0u64
+        }
+        let small_model = model_bits(id, small_bits)?
+        write_symbol(mut w, code, small_model)
+    } else {
+        write_bool(mut w, true)
+        write_int_model(mut w, value, min, max, id)
+    }
+}
+
+/// Decodes a signed bounded-integer delta written by `write_delta_int_model`.
+pub fn read_delta_int_model(mut r: Reader, baseline: i64, min: i64, max: i64, small_bits: u32,
+    id: u32) -> Result[i64, Error] noalloc {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if small_bits > 63 {
+        return Error(InvalidBitCount)
+    }
+    if baseline < min || baseline > max {
+        return Error(OutOfRange)
+    }
+    let changed = read_changed(mut r)?
+    if !changed {
+        return Ok(baseline)
+    }
+    let umin: u64 = int.truncate(min)
+    let umax: u64 = int.truncate(max)
+    let full_bits = bits_required(int.wrapping_sub(umax, umin))
+    if small_bits == 0 || small_bits >= full_bits {
+        return read_int_model(mut r, min, max, id)
+    }
+    let is_full = read_bool(mut r)?
+    if is_full {
+        return read_int_model(mut r, min, max, id)
+    }
+    let small_model = model_bits(id, small_bits)?
+    let code = read_symbol(mut r, small_model)?
+    let neg = (code & 1) != 0
+    let mag = (code >> 1) + 1
+    let ubase: u64 = int.truncate(baseline)
+    if neg {
+        let avail = int.wrapping_sub(ubase, umin)
+        if mag > avail {
+            r.failed = true
+            return Error(OutOfRange)
+        }
+        let decoded: i64 = int.truncate(int.wrapping_sub(ubase, mag))
+        Ok(decoded)
+    } else {
+        let avail = int.wrapping_sub(umax, ubase)
+        if mag > avail {
+            r.failed = true
+            return Error(OutOfRange)
+        }
+        let decoded: i64 = int.truncate(int.wrapping_add(ubase, mag))
+        Ok(decoded)
+    }
+}
+
+/// Encodes a signed bounded integer against `baseline`, using fewer bits for small deltas.
+pub fn write_delta_int(mut w: Writer, value: i64, baseline: i64, min: i64, max: i64,
+    small_bits: u32) -> Result[(), Error] {
+    write_delta_int_model(mut w, value, baseline, min, max, small_bits, 0)
+}
+
+/// Decodes a signed bounded-integer delta written by `write_delta_int`.
+pub fn read_delta_int(mut r: Reader, baseline: i64, min: i64, max: i64, small_bits: u32) -> Result[
+    i64, Error] noalloc {
+    read_delta_int_model(mut r, baseline, min, max, small_bits, 0)
+}
+
+/// Encodes an unsigned bounded integer against `baseline` under field kind `id`, using
+/// fewer bits for small deltas.
+pub fn write_delta_uint_model(mut w: Writer, value: u64, baseline: u64, min: u64, max: u64,
+    small_bits: u32, id: u32) -> Result[(), Error] {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if small_bits > 63 {
+        return Error(InvalidBitCount)
+    }
+    if value < min || value > max || baseline < min || baseline > max {
+        return Error(OutOfRange)
+    }
+    if value == baseline {
+        write_changed(mut w, false)
+        return Ok(())
+    }
+    write_changed(mut w, true)
+    let full_bits = bits_required(max - min)
+    if small_bits == 0 || small_bits >= full_bits {
+        return write_uint_model(mut w, value, min, max, id)
+    }
+    let neg = value < baseline
+    let mag: u64 = if neg {
+        baseline - value
+    } else {
+        value - baseline
+    }
+    let max_small_mag: u64 = 1u64 << int.widen(small_bits - 1)
+    if mag <= max_small_mag {
+        write_bool(mut w, false)
+        let code: u64 = ((mag - 1) << 1) | if neg {
+            1u64
+        } else {
+            0u64
+        }
+        let small_model = model_bits(id, small_bits)?
+        write_symbol(mut w, code, small_model)
+    } else {
+        write_bool(mut w, true)
+        write_uint_model(mut w, value, min, max, id)
+    }
+}
+
+/// Decodes an unsigned bounded-integer delta written by `write_delta_uint_model`.
+pub fn read_delta_uint_model(mut r: Reader, baseline: u64, min: u64, max: u64, small_bits: u32,
+    id: u32) -> Result[u64, Error] noalloc {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if small_bits > 63 {
+        return Error(InvalidBitCount)
+    }
+    if baseline < min || baseline > max {
+        return Error(OutOfRange)
+    }
+    let changed = read_changed(mut r)?
+    if !changed {
+        return Ok(baseline)
+    }
+    let full_bits = bits_required(max - min)
+    if small_bits == 0 || small_bits >= full_bits {
+        return read_uint_model(mut r, min, max, id)
+    }
+    let is_full = read_bool(mut r)?
+    if is_full {
+        return read_uint_model(mut r, min, max, id)
+    }
+    let small_model = model_bits(id, small_bits)?
+    let code = read_symbol(mut r, small_model)?
+    let neg = (code & 1) != 0
+    let mag = (code >> 1) + 1
+    if neg {
+        if mag > baseline - min {
+            r.failed = true
+            return Error(OutOfRange)
+        }
+        Ok(baseline - mag)
+    } else {
+        if mag > max - baseline {
+            r.failed = true
+            return Error(OutOfRange)
+        }
+        Ok(baseline + mag)
+    }
+}
+
+/// Encodes an unsigned bounded integer against `baseline`, using fewer bits for small deltas.
+pub fn write_delta_uint(mut w: Writer, value: u64, baseline: u64, min: u64, max: u64,
+    small_bits: u32) -> Result[(), Error] {
+    write_delta_uint_model(mut w, value, baseline, min, max, small_bits, 0)
+}
+
+/// Decodes an unsigned bounded-integer delta written by `write_delta_uint`.
+pub fn read_delta_uint(mut r: Reader, baseline: u64, min: u64, max: u64, small_bits: u32) -> Result[
+    u64, Error] noalloc {
+    read_delta_uint_model(mut r, baseline, min, max, small_bits, 0)
+}

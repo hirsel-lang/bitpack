@@ -1,0 +1,211 @@
+// Quantized f32 values over [min, max] at a given resolution.
+//
+// Quantization arithmetic runs in deterministic IEEE-754 f64 (SEM-2) and adjusts
+// the step count for f32 ULP rounding when needed so every finite input in
+// [min, max] round-trips with error at most `res / 2`.
+const MAX_QUANT_STEPS: f64 = 4294967295.0
+
+/// Precomputed wire parameters for a quantized `f32` field, backed by a symbol `Model`.
+pub opaque type FloatSpec {
+    min: f32,
+    max: f32,
+    res: f32,
+    min64: f64,
+    span64: f64,
+    sym: Model
+}
+
+fn ulp_f32(abs_val: f32) -> f64 noalloc {
+    let bits = float.to_bits32(abs_val) & 0x7FFFFFFFu32
+    if bits >= 0x7F7FFFFFu32 {
+        let prev = float.from_bits32(0x7F7FFFFEu32)
+        return float.widen(float.from_bits32(0x7F7FFFFFu32)) - float.widen(prev)
+    }
+    let next = float.from_bits32(bits + 1)
+    float.widen(next) - float.widen(float.from_bits32(bits))
+}
+
+// Whether `min64 + k * (span64 / steps)` is exact in f32 for all integer k:
+// true when both min64 and step are exact multiples of max_ulp.
+fn is_exact_grid(min64: f64, step: f64, max_ulp: f64) -> bool noalloc {
+    if !float.gt(max_ulp, 0.0) {
+        return false
+    }
+    let a = min64 / max_ulp
+    let b = step / max_ulp
+    float.eq(a, float.floor(a)) && float.eq(b, float.floor(b))
+}
+
+/// Validates `(min, max, res)` and derives the symbol `Model` for field kind `id`.
+/// Refuses non-finite bounds with `NonFinite`, `min > max` with `InvalidRange`,
+/// and non-positive, non-finite, or over-32-bit resolutions with `InvalidResolution`.
+pub fn float_spec_model(id: u32, min: f32, max: f32, res: f32) -> Result[FloatSpec, Error] noalloc {
+    if !is_finite_f32(min) || !is_finite_f32(max) {
+        return Error(NonFinite)
+    }
+    if !is_finite_f32(res) || !float.gt(res, 0.0) {
+        return Error(InvalidResolution)
+    }
+    if float.gt(min, max) {
+        return Error(InvalidRange)
+    }
+    let min64 = float.widen(min)
+    let max64 = float.widen(max)
+    let res64 = float.widen(res)
+    let span64 = max64 - min64
+    if !is_finite_f64(span64) {
+        return Error(InvalidRange)
+    }
+    if float.eq(span64, 0.0) {
+        return Ok(FloatSpec(min, max, res, min64, span64: 0.0, sym: model(id, 0)))
+    }
+    let abs_min = float.abs(min)
+    let abs_max = float.abs(max)
+    let max_abs = if float.gt(abs_max, abs_min) {
+        abs_max
+    } else {
+        abs_min
+    }
+    let max_ulp = ulp_f32(max_abs)
+    let raw_steps_f = float.ceil(span64 / res64)
+    if !is_finite_f64(raw_steps_f) || float.gt(raw_steps_f, MAX_QUANT_STEPS) {
+        return Error(InvalidResolution)
+    }
+    let eff_res = if float.gt(res64, 2.0 * max_ulp) {
+        let raw_step = span64 / raw_steps_f
+        if is_exact_grid(min64, raw_step, max_ulp) {
+            res64
+        } else {
+            res64 - max_ulp
+        }
+    } else {
+        res64 * 0.5
+    }
+    let steps_f = float.ceil(span64 / eff_res)
+    if !is_finite_f64(steps_f) || float.gt(steps_f, MAX_QUANT_STEPS) {
+        return Error(InvalidResolution)
+    }
+    let steps_res: Result[u64, FloatError] = float.to_int(steps_f)
+    let Ok(steps_raw) = steps_res else {
+        return Error(InvalidResolution)
+    }
+    let steps: u64 = if steps_raw == 0 {
+        1
+    } else {
+        steps_raw
+    }
+    Ok(FloatSpec(min, max, res, min64, span64, sym: model(id, steps)))
+}
+
+/// Validates `(min, max, res)` and derives the step count and wire width (model id 0).
+pub fn float_spec(min: f32, max: f32, res: f32) -> Result[FloatSpec, Error] noalloc {
+    float_spec_model(0, min, max, res)
+}
+
+/// Symbol `Model` backing this `FloatSpec`.
+pub fn float_spec_symbol_model(spec: FloatSpec) -> Model noalloc {
+    spec.sym
+}
+
+/// Number of wire bits used by a field with this `FloatSpec`.
+pub fn float_spec_bits(spec: FloatSpec) -> u32 noalloc {
+    model_width(spec.sym)
+}
+
+/// Maximum quantized integer code (`0..=steps`) for this `FloatSpec`.
+pub fn float_spec_steps(spec: FloatSpec) -> u64 noalloc {
+    model_max(spec.sym)
+}
+
+fn decode_quant_f32(spec: FloatSpec, q: u64) -> f32 noalloc {
+    let steps = model_max(spec.sym)
+    if q == 0 {
+        return spec.min
+    }
+    if q >= steps {
+        return spec.max
+    }
+    let q_f: f64 = float.from_int(q)
+    let steps_f: f64 = float.from_int(steps)
+    let t = q_f / steps_f
+    let decoded64 = spec.min64 + t * spec.span64
+    float.narrow(decoded64)
+}
+
+fn encode_quant_code(value: f32, spec: FloatSpec) -> Result[u64, Error] noalloc {
+    if !is_finite_f32(value) {
+        return Error(NonFinite)
+    }
+    if float.lt(value, spec.min) || float.gt(value, spec.max) {
+        return Error(OutOfRange)
+    }
+    let steps = model_max(spec.sym)
+    if steps == 0 {
+        return Ok(0u64)
+    }
+    let val64 = float.widen(value)
+    let norm = (val64 - spec.min64) / spec.span64
+    let scaled = norm * float.from_int(steps)
+    let rounded = float.floor(scaled + 0.5)
+    let mut est: u64 = if float.lt(rounded, 0.0) {
+        0
+    } else if float.gt(rounded, float.from_int(steps)) {
+        steps
+    } else {
+        let conv: Result[u64, FloatError] = float.to_int(rounded)
+        match conv {
+            Ok(v) => v,
+            Error(_) => steps,
+        }
+    }
+    if est > steps {
+        est = steps
+    }
+    // Check est and its immediate neighbors so f32 narrowing picks the closest grid point.
+    let mut best_q = est
+    let mut best_err = float.abs(float.widen(decode_quant_f32(spec, est)) - val64)
+    if est > 0 {
+        let prev_q = est - 1
+        let prev_err = float.abs(float.widen(decode_quant_f32(spec, prev_q)) - val64)
+        if float.lt(prev_err, best_err) {
+            best_q = prev_q
+            best_err = prev_err
+        }
+    }
+    if est < steps {
+        let next_q = est + 1
+        let next_err = float.abs(float.widen(decode_quant_f32(spec, next_q)) - val64)
+        if float.lt(next_err, best_err) {
+            best_q = next_q
+        }
+    }
+    Ok(best_q)
+}
+
+/// Writes a quantized `f32` using a precomputed `FloatSpec` via `write_symbol`.
+/// Refuses NaN/Inf with `NonFinite` and values outside `[min, max]` with `OutOfRange`.
+pub fn write_float_spec(mut w: Writer, value: f32, spec: FloatSpec) -> Result[(), Error] {
+    let q = encode_quant_code(value, spec)?
+    write_symbol(mut w, q, spec.sym)
+}
+
+/// Reads a quantized `f32` using a precomputed `FloatSpec` via `read_symbol`.
+/// Refuses past-end reads with `Truncated` and smuggled codes above `steps` with `OutOfRange`.
+pub fn read_float_spec(mut r: Reader, spec: FloatSpec) -> Result[f32, Error] noalloc {
+    let q = read_symbol(mut r, spec.sym)?
+    Ok(decode_quant_f32(spec, q))
+}
+
+/// Writes a quantized `f32` in `[min, max]` at resolution `res`.
+/// Refuses non-finite inputs with `NonFinite`, out-of-range inputs with `OutOfRange`,
+/// invalid ranges with `InvalidRange`, and invalid resolutions with `InvalidResolution`.
+pub fn write_float(mut w: Writer, value: f32, min: f32, max: f32, res: f32) -> Result[(), Error] {
+    let spec = float_spec(min, max, res)?
+    write_float_spec(mut w, value, spec)
+}
+
+/// Reads a quantized `f32` in `[min, max]` at resolution `res`.
+pub fn read_float(mut r: Reader, min: f32, max: f32, res: f32) -> Result[f32, Error] noalloc {
+    let spec = float_spec(min, max, res)?
+    read_float_spec(mut r, spec)
+}

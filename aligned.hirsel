@@ -1,0 +1,466 @@
+// Byte-aligned forms on Writer/Reader and standalone byte cursors (ByteWriter/ByteReader).
+const MAX_U24: u32 = 0xFFFFFFu32
+
+const MAX_U48: u64 = 0xFFFFFFFFFFFFu64
+
+/// Pads with zero bits to the next byte boundary. No-op if already aligned.
+pub fn write_align(mut w: Writer) {
+    let pad = align_bits(w)
+    if pad > 0 {
+        write_bits_unchecked(mut w, 0, pad)
+    }
+}
+
+/// Skips to the next byte boundary and verifies that every padding bit is zero.
+/// Refuses past-end reads with `Truncated` and non-zero padding with `NonZeroPadding`.
+pub fn read_align(mut r: Reader) -> Result[(), Error] noalloc {
+    if r.failed {
+        return Error(Truncated)
+    }
+    let pad = reader_align_bits(r)
+    if pad > 0 {
+        let bits = read_bits(mut r, pad)?
+        if bits != 0 {
+            r.failed = true
+            return Error(NonZeroPadding)
+        }
+    }
+    Ok(())
+}
+
+/// Aligns to a byte boundary and writes `data` verbatim.
+pub fn write_bytes(mut w: Writer, data: Bytes) {
+    write_align(mut w)
+    flush_aligned_scratch(mut w)
+    list.append(mut w.buf, data)
+    w.bits_written += list.len(data) * 8
+}
+
+/// Aligns to a byte boundary and reads `len` raw bytes into a new `Bytes`.
+pub fn read_bytes(mut r: Reader, len: u64) -> Result[Bytes, Error] {
+    let mut out: Bytes = list.with_capacity(len)
+    read_bytes_into(mut r, len, mut out)?
+    Ok(take out)
+}
+
+/// Aligns to a byte boundary and appends `len` raw bytes into `out`.
+pub fn read_bytes_into(mut r: Reader, len: u64, mut out: Bytes) -> Result[(), Error] {
+    read_align(mut r)?
+    let rem_bytes = (r.total_bits - r.bit_pos) / 8
+    if len > rem_bytes {
+        r.failed = true
+        return Error(Truncated)
+    }
+    let cur = r.bit_pos / 8
+    if len > 0 {
+        list.append(mut out, list.slice(r.data, cur, cur + len))
+    }
+    r.bit_pos += len * 8
+    r.byte_pos = cur + len
+    r.scratch = 0
+    r.scratch_bits = 0
+    Ok(())
+}
+
+/// Aligns to a byte boundary and returns a zero-copy view of the next `len` bytes.
+pub fn read_bytes_view(mut r: Reader, len: u64) -> Result[View[Bytes], Error] in r noalloc {
+    read_align(mut r)?
+    let rem_bytes = (r.total_bits - r.bit_pos) / 8
+    if len > rem_bytes {
+        r.failed = true
+        return Error(Truncated)
+    }
+    let cur = r.bit_pos / 8
+    r.bit_pos += len * 8
+    r.byte_pos = cur + len
+    r.scratch = 0
+    r.scratch_bits = 0
+    Ok(list.slice(r.data, cur, cur + len))
+}
+
+/// Writes an 8-bit unsigned integer.
+pub fn write_u8(mut w: Writer, value: u8) {
+    write_bits_unchecked(mut w, int.widen(value), 8)
+}
+
+/// Reads an 8-bit unsigned integer.
+pub fn read_u8(mut r: Reader) -> Result[u8, Error] noalloc {
+    let v = read_bits(mut r, 8)?
+    Ok(int.truncate(v))
+}
+
+/// Writes a 16-bit little-endian unsigned integer.
+pub fn write_u16(mut w: Writer, value: u16) {
+    write_bits_unchecked(mut w, int.widen(value), 16)
+}
+
+/// Reads a 16-bit little-endian unsigned integer.
+pub fn read_u16(mut r: Reader) -> Result[u16, Error] noalloc {
+    let v = read_bits(mut r, 16)?
+    Ok(int.truncate(v))
+}
+
+/// Writes a 24-bit little-endian unsigned integer. Refuses `value > 0xFFFFFF` with `OutOfRange`.
+pub fn write_u24(mut w: Writer, value: u32) -> Result[(), Error] {
+    if value > MAX_U24 {
+        return Error(OutOfRange)
+    }
+    write_bits_unchecked(mut w, int.widen(value), 24)
+    Ok(())
+}
+
+/// Reads a 24-bit little-endian unsigned integer.
+pub fn read_u24(mut r: Reader) -> Result[u32, Error] noalloc {
+    read_bits(mut r, 24)
+}
+
+/// Writes a 32-bit little-endian unsigned integer.
+pub fn write_u32(mut w: Writer, value: u32) {
+    write_bits_unchecked(mut w, int.widen(value), 32)
+}
+
+/// Reads a 32-bit little-endian unsigned integer.
+pub fn read_u32(mut r: Reader) -> Result[u32, Error] noalloc {
+    read_bits(mut r, 32)
+}
+
+/// Writes a 48-bit little-endian unsigned integer. Refuses `value > 0xFFFFFFFFFFFF` with `OutOfRange`.
+pub fn write_u48(mut w: Writer, value: u64) -> Result[(), Error] {
+    if value > MAX_U48 {
+        return Error(OutOfRange)
+    }
+    write_bits_unchecked(mut w, value & 0xFFFFFFFFu64, 32)
+    write_bits_unchecked(mut w, value >> 32, 16)
+    Ok(())
+}
+
+/// Reads a 48-bit little-endian unsigned integer.
+pub fn read_u48(mut r: Reader) -> Result[u64, Error] noalloc {
+    read_bits64(mut r, 48)
+}
+
+/// Writes a 64-bit little-endian unsigned integer.
+pub fn write_u64(mut w: Writer, value: u64) {
+    write_bits_unchecked(mut w, value & 0xFFFFFFFFu64, 32)
+    write_bits_unchecked(mut w, value >> 32, 32)
+}
+
+/// Reads a 64-bit little-endian unsigned integer.
+pub fn read_u64(mut r: Reader) -> Result[u64, Error] noalloc {
+    read_bits64(mut r, 64)
+}
+
+/// Writes a 16-bit little-endian two's-complement signed integer.
+pub fn write_i16(mut w: Writer, value: i16) {
+    let raw: u16 = int.truncate(value)
+    write_u16(mut w, raw)
+}
+
+/// Reads a 16-bit little-endian two's-complement signed integer.
+pub fn read_i16(mut r: Reader) -> Result[i16, Error] noalloc {
+    let raw = read_u16(mut r)?
+    Ok(int.truncate(raw))
+}
+
+/// Writes a 32-bit little-endian two's-complement signed integer.
+pub fn write_i32(mut w: Writer, value: i32) {
+    let raw: u32 = int.truncate(value)
+    write_u32(mut w, raw)
+}
+
+/// Reads a 32-bit little-endian two's-complement signed integer.
+pub fn read_i32(mut r: Reader) -> Result[i32, Error] noalloc {
+    let raw = read_u32(mut r)?
+    Ok(int.truncate(raw))
+}
+
+/// Writes a 64-bit little-endian two's-complement signed integer.
+pub fn write_i64(mut w: Writer, value: i64) {
+    let raw: u64 = int.truncate(value)
+    write_u64(mut w, raw)
+}
+
+/// Reads a 64-bit little-endian two's-complement signed integer.
+pub fn read_i64(mut r: Reader) -> Result[i64, Error] noalloc {
+    let raw = read_u64(mut r)?
+    Ok(int.truncate(raw))
+}
+
+/// Writes an IEEE-754 binary32 float in little-endian bit representation.
+pub fn write_f32(mut w: Writer, value: f32) {
+    write_u32(mut w, float.to_bits32(value))
+}
+
+/// Reads an IEEE-754 binary32 float in little-endian bit representation.
+pub fn read_f32(mut r: Reader) -> Result[f32, Error] noalloc {
+    let bits = read_u32(mut r)?
+    Ok(float.from_bits32(bits))
+}
+
+/// Writes an IEEE-754 binary64 float in little-endian bit representation.
+pub fn write_f64(mut w: Writer, value: f64) {
+    write_u64(mut w, float.to_bits64(value))
+}
+
+/// Reads an IEEE-754 binary64 float in little-endian bit representation.
+pub fn read_f64(mut r: Reader) -> Result[f64, Error] noalloc {
+    let bits = read_u64(mut r)?
+    Ok(float.from_bits64(bits))
+}
+
+// --- Standalone byte-aligned cursors ---
+/// Byte-aligned writer appending little-endian integers, raw bytes, and varints into `Bytes`.
+pub opaque type ByteWriter: send {
+    buf: Bytes
+}
+
+/// Creates an empty byte writer.
+pub fn byte_writer() -> ByteWriter noalloc {
+    ByteWriter(buf: list.new())
+}
+
+/// Creates a byte writer with space pre-reserved for `cap` bytes.
+pub fn byte_writer_with_capacity(cap: u64) -> ByteWriter {
+    ByteWriter(buf: list.with_capacity(cap))
+}
+
+/// Creates a byte writer that appends onto an existing `Bytes` buffer.
+pub fn byte_writer_on(take buf: Bytes) -> ByteWriter noalloc {
+    ByteWriter(buf: take buf)
+}
+
+/// Current byte length of the writer's buffer.
+pub fn bw_len(w: ByteWriter) -> u64 noalloc {
+    list.len(w.buf)
+}
+
+/// Consumes the byte writer and returns its accumulated `Bytes`.
+pub fn bw_finish(take w: ByteWriter) -> Bytes noalloc {
+    let ByteWriter(buf: take buf) = take w
+    take buf
+}
+
+/// Appends one byte.
+pub fn bw_put_u8(mut w: ByteWriter, value: u8) {
+    list.push(mut w.buf, value)
+}
+
+/// Appends a little-endian `u16`.
+pub fn bw_put_u16_le(mut w: ByteWriter, value: u16) {
+    list.put_word_le(mut w.buf, value)
+}
+
+/// Appends a little-endian `u24`. Refuses `value > 0xFFFFFF` with `OutOfRange`.
+pub fn bw_put_u24_le(mut w: ByteWriter, value: u32) -> Result[(), Error] {
+    if value > MAX_U24 {
+        return Error(OutOfRange)
+    }
+    let lo: u16 = int.truncate(value)
+    let hi: u8 = int.truncate(value >> 16)
+    list.put_word_le(mut w.buf, lo)
+    list.push(mut w.buf, hi)
+    Ok(())
+}
+
+/// Appends a little-endian `u32`.
+pub fn bw_put_u32_le(mut w: ByteWriter, value: u32) {
+    list.put_word_le(mut w.buf, value)
+}
+
+/// Appends a little-endian `u48`. Refuses `value > 0xFFFFFFFFFFFF` with `OutOfRange`.
+pub fn bw_put_u48_le(mut w: ByteWriter, value: u64) -> Result[(), Error] {
+    if value > MAX_U48 {
+        return Error(OutOfRange)
+    }
+    let lo: u32 = int.truncate(value)
+    let hi: u16 = int.truncate(value >> 32)
+    list.put_word_le(mut w.buf, lo)
+    list.put_word_le(mut w.buf, hi)
+    Ok(())
+}
+
+/// Appends a little-endian `u64`.
+pub fn bw_put_u64_le(mut w: ByteWriter, value: u64) {
+    list.put_word_le(mut w.buf, value)
+}
+
+/// Appends a little-endian `i16`.
+pub fn bw_put_i16_le(mut w: ByteWriter, value: i16) {
+    list.put_word_le(mut w.buf, value)
+}
+
+/// Appends a little-endian `i32`.
+pub fn bw_put_i32_le(mut w: ByteWriter, value: i32) {
+    list.put_word_le(mut w.buf, value)
+}
+
+/// Appends a little-endian `i64`.
+pub fn bw_put_i64_le(mut w: ByteWriter, value: i64) {
+    list.put_word_le(mut w.buf, value)
+}
+
+/// Appends a little-endian IEEE-754 `f32`.
+pub fn bw_put_f32_le(mut w: ByteWriter, value: f32) {
+    list.put_word_le(mut w.buf, float.to_bits32(value))
+}
+
+/// Appends a little-endian IEEE-754 `f64`.
+pub fn bw_put_f64_le(mut w: ByteWriter, value: f64) {
+    list.put_word_le(mut w.buf, float.to_bits64(value))
+}
+
+/// Appends raw bytes.
+pub fn bw_put_bytes(mut w: ByteWriter, data: Bytes) {
+    list.append(mut w.buf, data)
+}
+
+/// Byte-aligned cursor over a borrowed `Bytes` view.
+pub opaque scoped type ByteReader {
+    data: View[Bytes],
+    pos: u64,
+    failed: bool
+}
+
+/// Creates a byte reader at offset 0 of `data`.
+pub fn byte_reader(data: Bytes) -> ByteReader in data noalloc {
+    ByteReader(data: view data, pos: 0, failed: false)
+}
+
+/// Current byte offset of the cursor.
+pub fn br_pos(r: ByteReader) -> u64 noalloc {
+    r.pos
+}
+
+/// Number of unread bytes remaining.
+pub fn br_remaining(r: ByteReader) -> u64 noalloc {
+    if r.failed {
+        0
+    } else {
+        list.len(r.data) - r.pos
+    }
+}
+
+/// Whether the cursor has latched a refusal.
+pub fn br_is_failed(r: ByteReader) -> bool noalloc {
+    r.failed
+}
+
+fn br_take(mut r: ByteReader, len: u64) -> Result[u64, Error] noalloc {
+    if r.failed || len > list.len(r.data) - r.pos {
+        r.failed = true
+        return Error(Truncated)
+    }
+    let at = r.pos
+    r.pos += len
+    Ok(at)
+}
+
+/// Advances the cursor by `len` bytes. Refuses past-end skips with `Truncated`.
+pub fn br_skip(mut r: ByteReader, len: u64) -> Result[(), Error] noalloc {
+    let _ = br_take(mut r, len)?
+    Ok(())
+}
+
+/// Reads one byte.
+pub fn br_read_u8(mut r: ByteReader) -> Result[u8, Error] noalloc {
+    let at = br_take(mut r, 1)?
+    Ok(r.data[at])
+}
+
+/// Reads a little-endian `u16`.
+pub fn br_read_u16_le(mut r: ByteReader) -> Result[u16, Error] noalloc {
+    let at = br_take(mut r, 2)?
+    let value: u16 = list.word_le(r.data, at)
+    Ok(value)
+}
+
+/// Reads a little-endian `u24`.
+pub fn br_read_u24_le(mut r: ByteReader) -> Result[u32, Error] noalloc {
+    let at = br_take(mut r, 3)?
+    let lo: u16 = list.word_le(r.data, at)
+    let hi: u32 = int.widen(r.data[at + 2])
+    let lo32: u32 = int.widen(lo)
+    Ok(lo32 | (hi << 16))
+}
+
+/// Reads a little-endian `u32`.
+pub fn br_read_u32_le(mut r: ByteReader) -> Result[u32, Error] noalloc {
+    let at = br_take(mut r, 4)?
+    let value: u32 = list.word_le(r.data, at)
+    Ok(value)
+}
+
+/// Reads a little-endian `u48`.
+pub fn br_read_u48_le(mut r: ByteReader) -> Result[u64, Error] noalloc {
+    let at = br_take(mut r, 6)?
+    let lo: u32 = list.word_le(r.data, at)
+    let hi: u16 = list.word_le(r.data, at + 4)
+    let lo64: u64 = int.widen(lo)
+    let hi64: u64 = int.widen(hi)
+    Ok(lo64 | (hi64 << 32))
+}
+
+/// Reads a little-endian `u64`.
+pub fn br_read_u64_le(mut r: ByteReader) -> Result[u64, Error] noalloc {
+    let at = br_take(mut r, 8)?
+    let value: u64 = list.word_le(r.data, at)
+    Ok(value)
+}
+
+/// Reads a little-endian `i16`.
+pub fn br_read_i16_le(mut r: ByteReader) -> Result[i16, Error] noalloc {
+    let at = br_take(mut r, 2)?
+    let value: i16 = list.word_le(r.data, at)
+    Ok(value)
+}
+
+/// Reads a little-endian `i32`.
+pub fn br_read_i32_le(mut r: ByteReader) -> Result[i32, Error] noalloc {
+    let at = br_take(mut r, 4)?
+    let value: i32 = list.word_le(r.data, at)
+    Ok(value)
+}
+
+/// Reads a little-endian `i64`.
+pub fn br_read_i64_le(mut r: ByteReader) -> Result[i64, Error] noalloc {
+    let at = br_take(mut r, 8)?
+    let value: i64 = list.word_le(r.data, at)
+    Ok(value)
+}
+
+/// Reads a little-endian IEEE-754 `f32`.
+pub fn br_read_f32_le(mut r: ByteReader) -> Result[f32, Error] noalloc {
+    let bits = br_read_u32_le(mut r)?
+    Ok(float.from_bits32(bits))
+}
+
+/// Reads a little-endian IEEE-754 `f64`.
+pub fn br_read_f64_le(mut r: ByteReader) -> Result[f64, Error] noalloc {
+    let bits = br_read_u64_le(mut r)?
+    Ok(float.from_bits64(bits))
+}
+
+/// Reads `len` raw bytes into a new `Bytes`.
+pub fn br_read_bytes(mut r: ByteReader, len: u64) -> Result[Bytes, Error] {
+    let at = br_take(mut r, len)?
+    let mut out: Bytes = list.with_capacity(len)
+    if len > 0 {
+        list.append(mut out, list.slice(r.data, at, at + len))
+    }
+    Ok(take out)
+}
+
+/// Appends `len` raw bytes from the cursor into `out`.
+pub fn br_read_bytes_into(mut r: ByteReader, len: u64, mut out: Bytes) -> Result[(), Error] {
+    let at = br_take(mut r, len)?
+    if len > 0 {
+        list.append(mut out, list.slice(r.data, at, at + len))
+    }
+    Ok(())
+}
+
+/// Returns a zero-copy view of the next `len` bytes from the cursor.
+pub fn br_read_slice(mut r: ByteReader, len: u64) -> Result[View[Bytes], Error] in r noalloc {
+    let at = br_take(mut r, len)?
+    Ok(list.slice(r.data, at, at + len))
+}

@@ -1,0 +1,93 @@
+// Booleans and bounded integers built on symbol models using exactly `bits_required(max - min)` bits.
+/// Writes a boolean as 1 bit (`0` for false, `1` for true).
+pub fn write_bool(mut w: Writer, value: bool) {
+    let bit: u64 = if value {
+        1
+    } else {
+        0
+    }
+    write_bits_unchecked(mut w, bit, 1)
+}
+
+/// Reads a boolean from 1 bit. Refuses past-end reads with `Truncated`.
+pub fn read_bool(mut r: Reader) -> Result[bool, Error] noalloc {
+    let bit = read_bits(mut r, 1)?
+    Ok(bit != 0)
+}
+
+/// Writes a signed integer in `[min, max]` under field kind `id`.
+/// Refuses `min > max` with `InvalidRange` and `value < min || value > max` with `OutOfRange`.
+pub fn write_int_model(mut w: Writer, value: i64, min: i64, max: i64, id: u32) -> Result[(),
+    Error] {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if value < min || value > max {
+        return Error(OutOfRange)
+    }
+    let umin: u64 = int.truncate(min)
+    let umax: u64 = int.truncate(max)
+    let range = int.wrapping_sub(umax, umin)
+    let offset = int.wrapping_sub(int.truncate(value), umin)
+    write_symbol(mut w, offset, model(id, range))
+}
+
+/// Reads a signed integer in `[min, max]` under field kind `id`.
+pub fn read_int_model(mut r: Reader, min: i64, max: i64, id: u32) -> Result[i64, Error] noalloc {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    let umin: u64 = int.truncate(min)
+    let umax: u64 = int.truncate(max)
+    let range = int.wrapping_sub(umax, umin)
+    let offset = read_symbol(mut r, model(id, range))?
+    let decoded: i64 = int.truncate(int.wrapping_add(umin, offset))
+    Ok(decoded)
+}
+
+/// Writes a signed integer in `[min, max]` using `bits_required(max - min)` bits.
+/// Refuses `min > max` with `InvalidRange` and `value < min || value > max` with `OutOfRange`.
+pub fn write_int(mut w: Writer, value: i64, min: i64, max: i64) -> Result[(), Error] {
+    write_int_model(mut w, value, min, max, 0)
+}
+
+/// Reads a signed integer in `[min, max]` using `bits_required(max - min)` bits.
+/// Refuses `min > max` with `InvalidRange`, past-end reads with `Truncated`,
+/// and decoded offsets above `max - min` with `OutOfRange`.
+pub fn read_int(mut r: Reader, min: i64, max: i64) -> Result[i64, Error] noalloc {
+    read_int_model(mut r, min, max, 0)
+}
+
+/// Writes an unsigned integer in `[min, max]` under field kind `id`.
+pub fn write_uint_model(mut w: Writer, value: u64, min: u64, max: u64, id: u32) -> Result[(),
+    Error] {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    if value < min || value > max {
+        return Error(OutOfRange)
+    }
+    write_symbol(mut w, value - min, model(id, max - min))
+}
+
+/// Reads an unsigned integer in `[min, max]` under field kind `id`.
+pub fn read_uint_model(mut r: Reader, min: u64, max: u64, id: u32) -> Result[u64, Error] noalloc {
+    if min > max {
+        return Error(InvalidRange)
+    }
+    let offset = read_symbol(mut r, model(id, max - min))?
+    Ok(min + offset)
+}
+
+/// Writes an unsigned integer in `[min, max]` using `bits_required(max - min)` bits.
+/// Refuses `min > max` with `InvalidRange` and `value < min || value > max` with `OutOfRange`.
+pub fn write_uint(mut w: Writer, value: u64, min: u64, max: u64) -> Result[(), Error] {
+    write_uint_model(mut w, value, min, max, 0)
+}
+
+/// Reads an unsigned integer in `[min, max]` using `bits_required(max - min)` bits.
+/// Refuses `min > max` with `InvalidRange`, past-end reads with `Truncated`,
+/// and decoded offsets above `max - min` with `OutOfRange`.
+pub fn read_uint(mut r: Reader, min: u64, max: u64) -> Result[u64, Error] noalloc {
+    read_uint_model(mut r, min, max, 0)
+}

@@ -1,0 +1,290 @@
+// Bit-level writer and reader over Bytes.
+//
+// Bits are packed little-endian within 32-bit words (LSB-first): bit 0 is the
+// least significant bit of byte 0, bits 0..31 form the first little-endian u32
+// word, and so on, matching Yojimbo's BitWriter wire layout.
+/// Bit-level writer that appends packed 32-bit words into a `Bytes` buffer.
+pub opaque type Writer: send {
+    buf: Bytes,
+    scratch: u64,
+    scratch_bits: u32,
+    bits_written: u64
+}
+
+/// Creates an empty bit writer.
+pub fn writer() -> Writer noalloc {
+    Writer(buf: list.new(), scratch: 0, scratch_bits: 0, bits_written: 0)
+}
+
+/// Creates a bit writer with space pre-reserved for `cap` output bytes.
+pub fn writer_with_capacity(cap: u64) -> Writer {
+    Writer(buf: list.with_capacity(cap), scratch: 0, scratch_bits: 0, bits_written: 0)
+}
+
+/// Creates a bit writer that appends to an existing `Bytes` buffer, preserving
+/// any prefix bytes already in `buf`.
+pub fn writer_on(take buf: Bytes) -> Writer noalloc {
+    Writer(buf: take buf, scratch: 0, scratch_bits: 0, bits_written: 0)
+}
+
+/// Total number of bits written to this writer since creation.
+pub fn bits_written(w: Writer) -> u64 noalloc {
+    w.bits_written
+}
+
+/// Minimum number of bytes needed to hold all bits written to this writer.
+pub fn bytes_written(w: Writer) -> u64 noalloc {
+    (w.bits_written + 7) / 8
+}
+
+/// Number of zero padding bits needed to reach the next byte boundary (`0..=7`).
+pub fn align_bits(w: Writer) -> u32 noalloc {
+    let rem: u32 = int.truncate(w.bits_written & 7u64)
+    if rem == 0 {
+        0
+    } else {
+        8 - rem
+    }
+}
+
+/// Appends the low `bits` (`0..=32`) of `value` in little-endian bit order.
+/// Refuses `bits > 32` with `InvalidBitCount`, or `value >= 2^bits` with `OutOfRange`.
+pub fn write_bits(mut w: Writer, value: u32, bits: u32) -> Result[(), Error] {
+    if bits > 32 {
+        return Error(InvalidBitCount)
+    }
+    if bits == 0 {
+        if value != 0 {
+            return Error(OutOfRange)
+        }
+        return Ok(())
+    }
+    let val64: u64 = int.widen(value)
+    if bits < 32 {
+        let limit: u64 = 1u64 << int.widen(bits)
+        if val64 >= limit {
+            return Error(OutOfRange)
+        }
+    }
+    write_bits_unchecked(mut w, val64, bits)
+    Ok(())
+}
+
+/// Appends the low `bits` (`0..=64`) of `value` in little-endian bit order.
+/// Refuses `bits > 64` with `InvalidBitCount`, or `value >= 2^bits` with `OutOfRange`.
+pub fn write_bits64(mut w: Writer, value: u64, bits: u32) -> Result[(), Error] {
+    if bits > 64 {
+        return Error(InvalidBitCount)
+    }
+    if bits == 0 {
+        if value != 0 {
+            return Error(OutOfRange)
+        }
+        return Ok(())
+    }
+    if bits < 64 {
+        let limit: u64 = 1u64 << int.widen(bits)
+        if value >= limit {
+            return Error(OutOfRange)
+        }
+    }
+    if bits <= 32 {
+        write_bits_unchecked(mut w, value, bits)
+    } else {
+        write_bits_unchecked(mut w, value & 0xFFFFFFFFu64, 32)
+        write_bits_unchecked(mut w, value >> 32, bits - 32)
+    }
+    Ok(())
+}
+
+// Precondition: 1 <= bits <= 32, value < 2^bits, w.scratch_bits < 32.
+fn write_bits_unchecked(mut w: Writer, value: u64, bits: u32) {
+    let shift: u64 = int.widen(w.scratch_bits)
+    w.scratch |= value << shift
+    w.scratch_bits += bits
+    w.bits_written += int.widen(bits)
+    if w.scratch_bits >= 32 {
+        let word: u32 = int.truncate(w.scratch)
+        list.put_word_le(mut w.buf, word)
+        w.scratch >>= 32
+        w.scratch_bits -= 32
+    }
+}
+
+// Flushes whole bytes currently buffered in scratch so w.buf is caught up to
+// the byte boundary. Precondition: w.scratch_bits % 8 == 0.
+fn flush_aligned_scratch(mut w: Writer) {
+    while w.scratch_bits >= 8 {
+        let byte: u8 = int.truncate(w.scratch)
+        list.push(mut w.buf, byte)
+        w.scratch >>= 8
+        w.scratch_bits -= 8
+    }
+}
+
+/// Flushes any buffered bits (zero-padding the final partial byte if needed)
+/// and returns the accumulated `Bytes`.
+pub fn finish(take w: Writer) -> Bytes {
+    let Writer(buf: take buf, scratch: s0, scratch_bits: r0, ..) = take w
+    let mut out = take buf
+    let mut scratch = s0
+    let mut rem = r0
+    while rem >= 8 {
+        let byte: u8 = int.truncate(scratch)
+        list.push(mut out, byte)
+        scratch >>= 8
+        rem -= 8
+    }
+    if rem > 0 {
+        let byte: u8 = int.truncate(scratch)
+        list.push(mut out, byte)
+    }
+    take out
+}
+
+/// Bit-level reader over a borrowed `Bytes` view.
+/// Reads 32-bit little-endian words via `list.word_le` into a 64-bit accumulator
+/// and refuses any read past the end with `Truncated`.
+pub opaque scoped type Reader {
+    data: View[Bytes],
+    total_bits: u64,
+    bit_pos: u64,
+    scratch: u64,
+    scratch_bits: u32,
+    byte_pos: u64,
+    failed: bool
+}
+
+/// Creates a bit reader over all bytes of `data`.
+pub fn reader(data: Bytes) -> Reader in data noalloc {
+    let n = list.len(data)
+    Reader(data: view data, total_bits: n * 8, bit_pos: 0, scratch: 0, scratch_bits: 0, byte_pos: 0,
+        failed: false)
+}
+
+/// Creates a bit reader limited to the first `bit_len` bits of `data`.
+/// Refuses `bit_len > list.len(data) * 8` with `OutOfRange`.
+pub fn reader_bits(data: Bytes, bit_len: u64) -> Result[Reader, Error] in data noalloc {
+    let n = list.len(data)
+    let whole = bit_len / 8
+    let rem = bit_len % 8
+    if whole > n || (rem != 0 && whole == n) {
+        return Error(OutOfRange)
+    }
+    Ok(Reader(data: view data, total_bits: bit_len, bit_pos: 0, scratch: 0, scratch_bits: 0,
+        byte_pos: 0, failed: false))
+}
+
+/// Total number of bits consumed from this reader so far.
+pub fn bits_read(r: Reader) -> u64 noalloc {
+    r.bit_pos
+}
+
+/// Number of unread bits remaining in this reader.
+pub fn bits_remaining(r: Reader) -> u64 noalloc {
+    if r.failed {
+        0
+    } else {
+        r.total_bits - r.bit_pos
+    }
+}
+
+/// Total bit length exposed by this reader.
+pub fn total_bits(r: Reader) -> u64 noalloc {
+    r.total_bits
+}
+
+/// Number of padding bits to the next byte boundary (`0..=7`).
+pub fn reader_align_bits(r: Reader) -> u32 noalloc {
+    let rem: u32 = int.truncate(r.bit_pos & 7u64)
+    if rem == 0 {
+        0
+    } else {
+        8 - rem
+    }
+}
+
+/// Whether this reader has latched a refusal.
+pub fn is_failed(r: Reader) -> bool noalloc {
+    r.failed
+}
+
+fn refill(mut r: Reader) noalloc {
+    let n = list.len(r.data)
+    if r.scratch_bits <= 32 && r.byte_pos + 4 <= n {
+        let word: u32 = list.word_le(r.data, r.byte_pos)
+        let w64: u64 = int.widen(word)
+        let shift: u64 = int.widen(r.scratch_bits)
+        r.scratch |= w64 << shift
+        r.scratch_bits += 32
+        r.byte_pos += 4
+        return
+    }
+    while r.byte_pos < n && r.scratch_bits <= 56 {
+        let b64: u64 = int.widen(r.data[r.byte_pos])
+        let shift: u64 = int.widen(r.scratch_bits)
+        r.scratch |= b64 << shift
+        r.scratch_bits += 8
+        r.byte_pos += 1
+    }
+}
+
+/// Reads `bits` (`0..=32`) in little-endian bit order.
+/// Refuses `bits > 32` with `InvalidBitCount`, or reading past the end with `Truncated`.
+pub fn read_bits(mut r: Reader, bits: u32) -> Result[u32, Error] noalloc {
+    if bits > 32 {
+        return Error(InvalidBitCount)
+    }
+    if r.failed {
+        return Error(Truncated)
+    }
+    if bits == 0 {
+        return Ok(0u32)
+    }
+    let need: u64 = int.widen(bits)
+    if need > r.total_bits - r.bit_pos {
+        r.failed = true
+        return Error(Truncated)
+    }
+    if r.scratch_bits < bits {
+        refill(mut r)
+    }
+    let mask: u64 = if bits == 32 {
+        0xFFFFFFFFu64
+    } else {
+        (1u64 << need) - 1
+    }
+    let out: u32 = int.truncate(r.scratch & mask)
+    r.scratch >>= need
+    r.scratch_bits -= bits
+    r.bit_pos += need
+    Ok(out)
+}
+
+/// Reads `bits` (`0..=64`) in little-endian bit order.
+/// Refuses `bits > 64` with `InvalidBitCount`, or reading past the end with `Truncated`.
+pub fn read_bits64(mut r: Reader, bits: u32) -> Result[u64, Error] noalloc {
+    if bits > 64 {
+        return Error(InvalidBitCount)
+    }
+    if r.failed {
+        return Error(Truncated)
+    }
+    if bits == 0 {
+        return Ok(0u64)
+    }
+    let need: u64 = int.widen(bits)
+    if need > r.total_bits - r.bit_pos {
+        r.failed = true
+        return Error(Truncated)
+    }
+    if bits <= 32 {
+        let lo = read_bits(mut r, bits)?
+        return Ok(int.widen(lo))
+    }
+    let lo = read_bits(mut r, 32)?
+    let hi = read_bits(mut r, bits - 32)?
+    let lo64: u64 = int.widen(lo)
+    let hi64: u64 = int.widen(hi)
+    Ok(lo64 | (hi64 << 32))
+}
