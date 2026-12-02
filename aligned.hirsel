@@ -321,19 +321,18 @@ pub fn bw_put_bytes(mut w: ByteWriter, data: Bytes) {
 
 /// Byte-aligned cursor over a borrowed `Bytes` view.
 pub opaque scoped type ByteReader {
-    data: View[Bytes],
-    pos: u64,
+    cursor: Cursor,
     failed: bool
 }
 
 /// Creates a byte reader at offset 0 of `data`.
 pub fn byte_reader(data: Bytes) -> ByteReader in data noalloc {
-    ByteReader(data: view data, pos: 0, failed: false)
+    ByteReader(cursor: Cursor(data: view data, pos: 0, end: list.len(data)), failed: false)
 }
 
 /// Current byte offset of the cursor.
 pub fn br_pos(r: ByteReader) -> u64 noalloc {
-    r.pos
+    r.cursor.pos
 }
 
 /// Number of unread bytes remaining.
@@ -341,7 +340,7 @@ pub fn br_remaining(r: ByteReader) -> u64 noalloc {
     if r.failed {
         0
     } else {
-        list.len(r.data) - r.pos
+        r.cursor.end - r.cursor.pos
     }
 }
 
@@ -352,17 +351,18 @@ pub fn br_is_failed(r: ByteReader) -> bool noalloc {
 
 /// Resets the byte reader cursor back to offset 0 and clears any latched failure.
 pub fn br_reset(mut r: ByteReader) noalloc {
-    r.pos = 0
+    r.cursor.pos = 0
     r.failed = false
 }
 
 fn br_take(mut r: ByteReader, len: u64) -> Result[u64, Error] noalloc {
-    if r.failed || len > list.len(r.data) - r.pos {
+    if r.failed {
+        return Error(Truncated)
+    }
+    let Ok(at) = take_at(mut r.cursor, len) else {
         r.failed = true
         return Error(Truncated)
     }
-    let at = r.pos
-    r.pos += len
     Ok(at)
 }
 
@@ -375,67 +375,60 @@ pub fn br_skip(mut r: ByteReader, len: u64) -> Result[(), Error] noalloc {
 /// Reads one byte.
 pub fn br_read_u8(mut r: ByteReader) -> Result[u8, Error] noalloc {
     let at = br_take(mut r, 1)?
-    Ok(r.data[at])
+    Ok(r.cursor.data[at])
 }
 
 /// Reads a little-endian `u16`.
 pub fn br_read_u16_le(mut r: ByteReader) -> Result[u16, Error] noalloc {
     let at = br_take(mut r, 2)?
-    let value: u16 = list.word_le(r.data, at)
+    let value: u16 = list.word_le(r.cursor.data, at)
     Ok(value)
 }
 
 /// Reads a little-endian `u24`.
 pub fn br_read_u24_le(mut r: ByteReader) -> Result[u32, Error] noalloc {
     let at = br_take(mut r, 3)?
-    let lo: u16 = list.word_le(r.data, at)
-    let hi: u32 = int.widen(r.data[at + 2])
-    let lo32: u32 = int.widen(lo)
-    Ok(lo32 | (hi << 16))
+    Ok(load_u24_le(r.cursor.data, at))
 }
 
 /// Reads a little-endian `u32`.
 pub fn br_read_u32_le(mut r: ByteReader) -> Result[u32, Error] noalloc {
     let at = br_take(mut r, 4)?
-    let value: u32 = list.word_le(r.data, at)
+    let value: u32 = list.word_le(r.cursor.data, at)
     Ok(value)
 }
 
 /// Reads a little-endian `u48`.
 pub fn br_read_u48_le(mut r: ByteReader) -> Result[u64, Error] noalloc {
     let at = br_take(mut r, 6)?
-    let lo: u32 = list.word_le(r.data, at)
-    let hi: u16 = list.word_le(r.data, at + 4)
-    let lo64: u64 = int.widen(lo)
-    let hi64: u64 = int.widen(hi)
-    Ok(lo64 | (hi64 << 32))
+    Ok(load_u48_le(r.cursor.data, at))
 }
 
 /// Reads a little-endian `u64`.
 pub fn br_read_u64_le(mut r: ByteReader) -> Result[u64, Error] noalloc {
     let at = br_take(mut r, 8)?
-    let value: u64 = list.word_le(r.data, at)
+    let value: u64 = list.word_le(r.cursor.data, at)
     Ok(value)
 }
 
 /// Reads a little-endian `i16`.
 pub fn br_read_i16_le(mut r: ByteReader) -> Result[i16, Error] noalloc {
     let at = br_take(mut r, 2)?
-    let value: i16 = list.word_le(r.data, at)
+    let value: i16 = list.word_le(r.cursor.data, at)
     Ok(value)
 }
 
 /// Reads a little-endian `i32`.
 pub fn br_read_i32_le(mut r: ByteReader) -> Result[i32, Error] noalloc {
     let at = br_take(mut r, 4)?
-    let value: i32 = list.word_le(r.data, at)
+    let value: i32 = list.word_le(r.cursor.data, at)
     Ok(value)
 }
 
 /// Reads a little-endian `i64`.
 pub fn br_read_i64_le(mut r: ByteReader) -> Result[i64, Error] noalloc {
     let at = br_take(mut r, 8)?
-    let value: i64 = list.word_le(r.data, at)
+    let value: i64 = list.word_le(r.cursor.data, at)
     Ok(value)
 }
 
@@ -456,7 +449,7 @@ pub fn br_read_bytes(mut r: ByteReader, len: u64) -> Result[Bytes, Error] {
     let at = br_take(mut r, len)?
     let mut out: Bytes = list.with_capacity(len)
     if len > 0 {
-        list.append(mut out, list.slice(r.data, at, at + len))
+        list.append(mut out, list.slice(r.cursor.data, at, at + len))
     }
     Ok(take out)
 }
@@ -465,7 +458,7 @@ pub fn br_read_bytes(mut r: ByteReader, len: u64) -> Result[Bytes, Error] {
 pub fn br_read_bytes_into(mut r: ByteReader, len: u64, mut out: Bytes) -> Result[(), Error] {
     let at = br_take(mut r, len)?
     if len > 0 {
-        list.append(mut out, list.slice(r.data, at, at + len))
+        list.append(mut out, list.slice(r.cursor.data, at, at + len))
     }
     Ok(())
 }
@@ -473,5 +466,5 @@ pub fn br_read_bytes_into(mut r: ByteReader, len: u64, mut out: Bytes) -> Result
 /// Returns a zero-copy view of the next `len` bytes from the cursor.
 pub fn br_read_slice(mut r: ByteReader, len: u64) -> Result[View[Bytes], Error] in r noalloc {
     let at = br_take(mut r, len)?
-    Ok(list.slice(r.data, at, at + len))
+    Ok(list.slice(r.cursor.data, at, at + len))
 }

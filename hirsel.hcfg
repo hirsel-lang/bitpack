@@ -2,7 +2,7 @@ pkg_v1.Package(
     name: "hirsel.ai/bitpack",
     version: "1.0.0",
     min_hirsel: "0.4.4",
-    description: Some("Bit-level wire packer, symbol models, bounded integers, byte-aligned cursors, LEB128/zig-zag varints, quantized floats, smallest-three quaternions, and baseline deltas for realtime simulation state."),
+    description: Some("Bit-level wire packer, symbol models, bounded integers, byte-aligned cursors, LEB128/zig-zag varints, quantized floats, smallest-three quaternions, and baseline deltas, and bounded byte queues."),
     charge: ChargeV1,
     sources: [
         ("error.hirsel", "bitpack"),
@@ -10,7 +10,9 @@ pkg_v1.Package(
         ("model.hirsel", "bitpack"),
         ("bounded.hirsel", "bitpack"),
         ("aligned.hirsel", "bitpack"),
+        ("cursor.hirsel", "bitpack"),
         ("varint.hirsel", "bitpack"),
+        ("queue.hirsel", "bitpack"),
         ("quant.hirsel", "bitpack"),
         ("quat.hirsel", "bitpack"),
         ("delta.hirsel", "bitpack"),

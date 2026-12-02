@@ -1,0 +1,58 @@
+/// A byte queue with one contiguous unread range and a fixed logical capacity.
+pub opaque type Queue: send {
+    buf: Bytes,
+    head: u64,
+    tail: u64
+}
+
+/// Allocates storage for up to cap unread bytes. A zero-capacity queue accepts no input.
+pub fn open(cap: u64) -> Result[Queue, Capacity] {
+    let mut buf: Bytes = list.new()
+    list.try_reserve(mut buf, cap)?
+    list.fill(mut buf, cap, 0u8)
+    Ok(Queue(buf: take buf, head: 0, tail: 0))
+}
+
+/// Borrows all unread bytes in FIFO order.
+pub fn unread(q: Queue) -> View[Bytes] in q noalloc {
+    list.slice(q.buf, q.head, q.tail)
+}
+
+/// Consumes n unread bytes without moving them. An invalid count leaves the queue unchanged.
+pub fn consume(mut q: Queue, n: u64) -> Result[(), RangeError] noalloc {
+    let remaining = q.tail - q.head
+    if n > remaining {
+        return Error(RangeError(lo: 0, hi: n, length: remaining))
+    }
+    if n == remaining {
+        q.head = 0
+        q.tail = 0
+    } else {
+        q.head += n
+    }
+    Ok(())
+}
+
+/// Copies the longest prefix that fits. Compacts only when that prefix needs reclaimed tail room.
+pub fn feed_prefix(mut q: Queue, src: Bytes) -> u64 noalloc {
+    let cap = list.len(q.buf)
+    let remaining = q.tail - q.head
+    let available = cap - remaining
+    let size = list.len(src)
+    let n = if size < available {
+        size
+    } else {
+        available
+    }
+    if n == 0 {
+        return 0
+    }
+    if n > cap - q.tail {
+        list.copy_within(mut q.buf, q.head, 0, remaining)
+        q.head = 0
+        q.tail = remaining
+    }
+    list.copy_from_slice(mut q.buf, q.tail, list.slice(src, 0, n))
+    q.tail += n
+    n
+}

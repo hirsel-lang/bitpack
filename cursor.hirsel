@@ -1,0 +1,146 @@
+/// An invalid byte range [lo, hi) in a buffer of the given length.
+pub type RangeError: key {
+    lo: u64,
+    hi: u64,
+    length: u64
+}
+
+/// A field did not fit in the cursor's remaining window.
+pub type Short: key {
+    at: u64,
+    needed: u64,
+    remaining: u64
+}
+
+/// A borrowed byte window with a non-sticky position.
+pub opaque scoped type Cursor {
+    data: View[Bytes],
+    pos: u64,
+    end: u64
+}
+
+/// Opens the checked window [lo, hi). Positions are relative to the supplied input.
+pub fn cursor(input: Bytes, lo: u64, hi: u64) -> Result[Cursor, RangeError] in input noalloc {
+    let len = list.len(input)
+    if lo > hi || hi > len {
+        return Error(RangeError(lo: lo, hi: hi, length: len))
+    }
+    Ok(Cursor(data: view input, pos: lo, end: hi))
+}
+
+/// Current byte offset in the supplied input.
+pub fn position(r: Cursor) -> u64 noalloc {
+    r.pos
+}
+
+fn take_at(mut r: Cursor, n: u64) -> Result[u64, Short] noalloc {
+    let at = r.pos
+    let remaining = r.end - at
+    if n > remaining {
+        return Error(Short(at: at, needed: n, remaining: remaining))
+    }
+    r.pos = at + n
+    Ok(at)
+}
+
+/// Takes the next n bytes as a bounded cursor with the same offset coordinates.
+pub fn subreader(mut r: Cursor, n: u64) -> Result[Cursor, Short] in r noalloc {
+    let at = take_at(mut r, n)?
+    Ok(Cursor(data: r.data, pos: at, end: r.pos))
+}
+
+fn take_word[T: integer](mut r: Cursor, big_endian: bool) -> Result[T, Short] noalloc {
+    let zero: T = int.narrow(0u64)
+    let n: u64 = int.widen(int.leading_zeros(zero) / 8)
+    let at = take_at(mut r, n)?
+    if n == 1 {
+        let value: u64 = int.widen(r.data[at])
+        return Ok(int.truncate(value))
+    }
+    if n == 2 {
+        let v: u16 = if big_endian {
+            list.word_be(r.data, at)
+        } else {
+            list.word_le(r.data, at)
+        }
+        let value: u64 = int.widen(v)
+        return Ok(int.truncate(value))
+    }
+    if n == 4 {
+        let v: u32 = if big_endian {
+            list.word_be(r.data, at)
+        } else {
+            list.word_le(r.data, at)
+        }
+        let value: u64 = int.widen(v)
+        return Ok(int.truncate(value))
+    }
+    let v: u64 = if big_endian {
+        list.word_be(r.data, at)
+    } else {
+        list.word_le(r.data, at)
+    }
+    Ok(int.truncate(v))
+}
+
+/// Reads a big-endian integer of the requested type.
+pub fn take_be[T: integer](mut r: Cursor) -> Result[T, Short] noalloc {
+    take_word(mut r, true)
+}
+
+/// Reads a little-endian integer of the requested type.
+pub fn take_le[T: integer](mut r: Cursor) -> Result[T, Short] noalloc {
+    take_word(mut r, false)
+}
+
+/// Reads a big-endian unsigned 24-bit field.
+pub fn take_u24_be(mut r: Cursor) -> Result[u32, Short] noalloc {
+    let at = take_at(mut r, 3)?
+    let hi: u16 = list.word_be(r.data, at)
+    let hi32: u32 = int.widen(hi)
+    let lo: u32 = int.widen(r.data[at + 2])
+    Ok((hi32 << 8) | lo)
+}
+
+fn load_u24_le(input: Bytes, at: u64) -> u32 noalloc {
+    let lo: u16 = list.word_le(input, at)
+    let lo32: u32 = int.widen(lo)
+    let hi: u32 = int.widen(input[at + 2])
+    lo32 | (hi << 16)
+}
+
+/// Reads a little-endian unsigned 24-bit field.
+pub fn take_u24_le(mut r: Cursor) -> Result[u32, Short] noalloc {
+    let at = take_at(mut r, 3)?
+    Ok(load_u24_le(r.data, at))
+}
+
+/// Reads a big-endian unsigned 48-bit field.
+pub fn take_u48_be(mut r: Cursor) -> Result[u64, Short] noalloc {
+    let at = take_at(mut r, 6)?
+    let hi: u32 = list.word_be(r.data, at)
+    let lo: u16 = list.word_be(r.data, at + 4)
+    let hi64: u64 = int.widen(hi)
+    let lo64: u64 = int.widen(lo)
+    Ok((hi64 << 16) | lo64)
+}
+
+fn load_u48_le(input: Bytes, at: u64) -> u64 noalloc {
+    let lo: u32 = list.word_le(input, at)
+    let hi: u16 = list.word_le(input, at + 4)
+    let lo64: u64 = int.widen(lo)
+    let hi64: u64 = int.widen(hi)
+    lo64 | (hi64 << 32)
+}
+
+/// Reads a little-endian unsigned 48-bit field.
+pub fn take_u48_le(mut r: Cursor) -> Result[u64, Short] noalloc {
+    let at = take_at(mut r, 6)?
+    Ok(load_u48_le(r.data, at))
+}
+
+/// Takes a borrowed view of the next n bytes.
+pub fn take_bytes(mut r: Cursor, n: u64) -> Result[View[Bytes], Short] in r noalloc {
+    let at = take_at(mut r, n)?
+    Ok(list.slice(r.data, at, r.pos))
+}

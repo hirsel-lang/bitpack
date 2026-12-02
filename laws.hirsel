@@ -673,8 +673,8 @@ fn law_varint_dwarf5_and_zigzag() -> Result[(), ()] {
         write_zigzag(mut w, c.s)
         let total = bits_written(w)
         let pbits: u64 = int.widen(c.prefix_bits)
-        let expected_total = pbits + (uleb128_len(c.u) + sleb128_len(c.s) + uleb128_len(
-            zigzag_encode(c.s))) * 8
+        let expected_total = pbits + (result.unwrap(uleb128_len(c.u, DWARF_ULEB128)) + sleb128_len(
+            c.s) + result.unwrap(uleb128_len(zigzag_encode(c.s), DWARF_ULEB128))) * 8
         if total != expected_total {
             return Error(string.from("varint bit length disagrees with uleb128_len/sleb128_len"))
         }
@@ -1667,4 +1667,272 @@ fn law_float_spec_exact_grid_fast_path_matches_search() -> Result[(), ()] {
         }
         Ok(())
     })
+}
+
+fn expect_cursor(input: Bytes, lo: u64, hi: u64) -> Cursor in input noalloc {
+    let Ok(r) = cursor(input, lo, hi) else {
+        fail("valid cursor window refused")
+    }
+    r
+}
+
+@test
+fn law_cursor_endian_words_and_atomic_short() -> Result[(), ()] {
+    let input = b"\x00\x89\xab\xcd\xef\x10\x32\x54\xf6\x00"
+    let expected = b"\x89\xab\xcd\xef\x10\x32\x54\xf6"
+    let zero = bound bytes 0 {
+        let Error(reversed) = cursor(input, 3, 2) else {
+            fail("reversed window admitted")
+        }
+        assert(reversed == RangeError(lo: 3, hi: 2, length: 10))
+        let Error(past_end) = cursor(input, 0, U64_MAX) else {
+            fail("window past backing admitted")
+        }
+        assert(past_end == RangeError(lo: 0, hi: U64_MAX, length: 10))
+        let mut frame = expect_cursor(input, 1, 9)
+        {
+            let Ok(window) = subreader(mut frame, 8) else {
+                fail("valid subreader refused")
+            }
+            let mut be64 = window
+            assert((take_be(mut be64) : Result[u64, Short]) == Ok(0x89abcdef103254f6u64))
+            assert(position(be64) == 9)
+        }
+        assert(position(frame) == 9)
+        assert((take_be(mut frame) : Result[u8, Short]) == Error(Short(at: 9, needed: 1,
+            remaining: 0)))
+        assert(position(frame) == 9)
+        let mut le64 = expect_cursor(input, 1, 9)
+        assert((take_le(mut le64) : Result[u64, Short]) == Ok(0xf6543210efcdab89u64))
+        let mut be48 = expect_cursor(input, 1, 7)
+        assert((take_be(mut be48) : Result[u64, Short]) == Error(Short(at: 1, needed: 8,
+            remaining: 6)))
+        {
+            let Error(short_bytes) = take_bytes(mut be48, U64_MAX) else {
+                fail("slice past window admitted")
+            }
+            assert(short_bytes == Short(at: 1, needed: U64_MAX, remaining: 6))
+        }
+        {
+            let Error(short_window) = subreader(mut be48, 7) else {
+                fail("child window past parent admitted")
+            }
+            assert(short_window == Short(at: 1, needed: 7, remaining: 6))
+        }
+        assert(position(be48) == 1)
+        assert(take_u48_be(mut be48) == Ok(0x89abcdef1032u64))
+        assert(position(be48) == 7)
+        let mut outer = expect_cursor(input, 1, 7)
+        let Ok(child) = subreader(mut outer, 2) else {
+            fail("valid child window refused")
+        }
+        let mut inner = child
+        assert(take_u24_be(mut inner) == Error(Short(at: 1, needed: 3, remaining: 2)))
+        assert(take_u24_le(mut inner) == Error(Short(at: 1, needed: 3, remaining: 2)))
+        assert(take_u48_be(mut inner) == Error(Short(at: 1, needed: 6, remaining: 2)))
+        assert(take_u48_le(mut inner) == Error(Short(at: 1, needed: 6, remaining: 2)))
+        assert(position(inner) == 1)
+        let mut le48 = expect_cursor(input, 1, 7)
+        assert(take_u48_le(mut le48) == Ok(0x3210efcdab89u64))
+        let mut big = expect_cursor(input, 1, 8)
+        assert(take_u24_be(mut big) == Ok(0x89abcdu32))
+        assert((take_be(mut big) : Result[u32, Short]) == Ok(0xef103254u32))
+        let mut little = expect_cursor(input, 1, 8)
+        assert(take_u24_le(mut little) == Ok(0xcdab89u32))
+        assert((take_le(mut little) : Result[u32, Short]) == Ok(0x543210efu32))
+        let mut small = expect_cursor(input, 1, 7)
+        assert((take_be(mut small) : Result[u16, Short]) == Ok(0x89abu16))
+        assert((take_le(mut small) : Result[u16, Short]) == Ok(0xefcdu16))
+        assert((take_be(mut small) : Result[u8, Short]) == Ok(0x10u8))
+        assert((take_le(mut small) : Result[u8, Short]) == Ok(0x32u8))
+        let mut raw = expect_cursor(input, 1, 9)
+        {
+            let Ok(slice) = take_bytes(mut raw, 8) else {
+                fail("valid slice refused")
+            }
+            assert(list.compare_bytes(slice, expected) == Equal)
+        }
+        assert(position(raw) == 9)
+        let Ok(empty) = take_bytes(mut raw, 0) else {
+            fail("empty slice refused at end")
+        }
+        assert(list.len(empty) == 0)
+    }
+    let Ok(()) = zero else {
+        fail("cursor operations allocated under bound bytes 0")
+    }
+    Ok(())
+}
+
+fn signed_cursor_words[T: integer](input: Bytes, be: T, le: T, width: u64) -> bool noalloc {
+    let end = width + 1
+    let mut big = expect_cursor(input, 1, end)
+    let Ok(big_value) = (take_be(mut big) : Result[T, Short]) else {
+        return false
+    }
+    if big_value != be || position(big) != end {
+        return false
+    }
+    let mut little = expect_cursor(input, 1, end)
+    let Ok(little_value) = (take_le(mut little) : Result[T, Short]) else {
+        return false
+    }
+    little_value == le && position(little) == end
+}
+
+@test
+fn law_cursor_signed_twos_complement() -> Result[(), ()] {
+    let input = b"\x00\x80\x81\x82\x83\x84\x85\x86\x87"
+    let zero = bound bytes 0 {
+        assert(signed_cursor_words(input, -128i8, -128i8, 1))
+        assert(signed_cursor_words(input, -32639i16, -32384i16, 2))
+        assert(signed_cursor_words(input, -2138996093i32, -2088599168i32, 4))
+        assert(signed_cursor_words(input, -9186918263483431289i64, -8681104427521506944i64, 8))
+    }
+    let Ok(()) = zero else {
+        fail("byte operation allocated under bound bytes 0")
+    }
+    Ok(())
+}
+
+const CANONICAL_ULEB128: VarintPolicy = VarintPolicy(max_octets: 10, max_value: U64_MAX,
+    minimal: true)
+
+fn check_uleb128_vector(value: u64, wire: Bytes) {
+    let width = list.len(wire)
+    let mut output: Bytes = list.with_capacity(width + 1)
+    list.push(mut output, 0x55u8)
+    let zero = bound bytes 0 {
+        assert(uleb128_len(value, CANONICAL_ULEB128) == Ok(width))
+        assert(put_uleb128(mut output, value, CANONICAL_ULEB128) == Ok(()))
+        assert(output[0] == 0x55u8)
+        assert(list.compare_bytes(list.slice(output, 1, list.len(output)), wire) == Equal)
+        let mut full = expect_cursor(output, 1, width + 1)
+        assert(take_uleb128(mut full, CANONICAL_ULEB128) == Ok(value))
+        assert(position(full) == width + 1)
+        for end in 1u64 .. width + 1 {
+            let mut partial = expect_cursor(output, 1, end)
+            assert(take_uleb128(mut partial, CANONICAL_ULEB128) == Error(MissingOctet(end)))
+            assert(position(partial) == 1)
+        }
+    }
+    let Ok(()) = zero else {
+        fail("byte operation allocated under bound bytes 0")
+    }
+}
+
+@test
+fn law_checked_uleb128_vectors_and_truncated_frames() -> Result[(), ()] {
+    // DWARF 5 §7.6 encodes low seven-bit groups first.
+    check_uleb128_vector(0, b"\x00")
+    check_uleb128_vector(127, b"\x7f")
+    check_uleb128_vector(128, b"\x80\x01")
+    check_uleb128_vector(4294967295, b"\xff\xff\xff\xff\x0f")
+    check_uleb128_vector(U64_MAX, b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01")
+    Ok(())
+}
+
+@test
+fn law_checked_uleb128_policy_and_atomic_refusals() -> Result[(), ()] {
+    let padded = b"\x55\x80\x00"
+    let overflow = b"\x55\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02"
+    let continuation = b"\x55\x80\x80\x80\x80\x80\x80\x80\x80\x80\x81\x00"
+    let input = b"\x55\x80\x01"
+    let one_octet = VarintPolicy(max_octets: 1, max_value: U64_MAX, minimal: true)
+    let small_value = VarintPolicy(max_octets: 10, max_value: 127, minimal: true)
+    let none = VarintPolicy(max_octets: 0, max_value: U64_MAX, minimal: true)
+    let mut output: Bytes = list.with_capacity(1)
+    list.push(mut output, 0x55u8)
+    let zero = bound bytes 0 {
+        let mut extended = expect_cursor(padded, 1, 3)
+        assert(take_uleb128(mut extended, CANONICAL_ULEB128) == Error(NonMinimal(2)))
+        assert(position(extended) == 1)
+        assert(take_uleb128(mut extended, DWARF_ULEB128) == Ok(0))
+        assert(position(extended) == 3)
+        let mut too_large = expect_cursor(overflow, 1, 11)
+        assert(take_uleb128(mut too_large, DWARF_ULEB128) == Error(ValueOverflow(10)))
+        assert(position(too_large) == 1)
+        let mut unterminated = expect_cursor(continuation, 1, 12)
+        assert(take_uleb128(mut unterminated, VarintPolicy(max_octets: 11, max_value: U64_MAX,
+            minimal: false)) == Error(ValueOverflow(10)))
+        assert(position(unterminated) == 1)
+        let mut limited = expect_cursor(input, 1, 3)
+        assert(take_uleb128(mut limited, one_octet) == Error(OctetLimit(1)))
+        assert(position(limited) == 1)
+        assert(take_uleb128(mut limited, small_value) == Error(ValueOverflow(2)))
+        assert(position(limited) == 1)
+        assert(take_uleb128(mut limited, none) == Error(OctetLimit(1)))
+        assert(position(limited) == 1)
+        assert(take_uleb128(mut limited, VarintPolicy(max_octets: 2, max_value: 128,
+            minimal: true)) == Ok(128))
+        assert(position(limited) == 3)
+        assert(uleb128_len(128, one_octet) == Error(WriteOctetLimit(2, 1)))
+        assert(put_uleb128(mut output, 128, one_octet) == Error(WriteOctetLimit(2, 1)))
+        assert(uleb128_len(128, small_value) == Error(WriteValueLimit(127)))
+        assert(put_uleb128(mut output, 128, small_value) == Error(WriteValueLimit(127)))
+        let spare = list.capacity(output) - list.len(output)
+        assert(put_uleb128(mut output, U64_MAX, CANONICAL_ULEB128) == Error(OutputShort(10, spare)))
+        assert(list.len(output) == 1 && output[0] == 0x55u8)
+    }
+    let Ok(()) = zero else {
+        fail("byte operation allocated under bound bytes 0")
+    }
+    Ok(())
+}
+
+@test
+fn law_bounded_queue_matches_fifo_through_compaction() -> Result[(), ()] {
+    let source = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    let mut q = result.unwrap(open(7))
+    let mut empty = result.unwrap(open(0))
+    let Error(_) = open(U64_MAX) else {
+        fail("impossible storage request admitted")
+    }
+    // A feed is followed by a consume. Retry the unaccepted suffix on the next feed.
+    let schedule: Inline[(u64, u64), 12] =[
+        (4, 2),
+        (2, 0),
+        (3, 0),
+        (5, 8),
+        (2, 6),
+        (0, 1),
+        (16, 7),
+        (2, 3),
+        (6, 1),
+        (6, 5),
+        (1, 0),
+        (7, 7),
+    ]
+    let zero = bound bytes 0 {
+        assert(feed_prefix(mut empty, source) == 0)
+        assert(consume(mut empty, 1) == Error(RangeError(lo: 0, hi: 1, length: 0)))
+        assert(consume(mut empty, 0) == Ok(()))
+        assert(list.len(unread(empty)) == 0)
+        // The reference queue is the interval of the feed stream accepted but not consumed.
+        let mut read: u64 = 0
+        let mut written: u64 = 0
+        for (offered, count) in schedule {
+            let room = 7 - (written - read)
+            let accepted = if offered < room {
+                offered
+            } else {
+                room
+            }
+            assert(feed_prefix(mut q, list.slice(source, written, written + offered)) == accepted)
+            written += accepted
+            assert(list.compare_bytes(unread(q), list.slice(source, read, written)) == Equal)
+            if count > written - read {
+                assert(consume(mut q, count) == Error(RangeError(lo: 0, hi: count, length: written -
+                    read)))
+            } else {
+                assert(consume(mut q, count) == Ok(()))
+                read += count
+            }
+            assert(list.compare_bytes(unread(q), list.slice(source, read, written)) == Equal)
+        }
+    }
+    let Ok(()) = zero else {
+        fail("byte operation allocated under bound bytes 0")
+    }
+    Ok(())
 }

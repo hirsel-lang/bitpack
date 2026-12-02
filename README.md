@@ -1,12 +1,12 @@
 # hirsel.ai/bitpack
 
-Bit-level wire packer, bounded integers, byte-aligned cursors, DWARF 5 LEB128 and zig-zag varints, quantized `f32` values, smallest-three unit quaternions, and baseline deltas for realtime game state in Hirsel.
+Bit-level wire packer, bounded integers, byte-aligned cursors, DWARF 5 LEB128 and zig-zag varints, quantized `f32` values, smallest-three unit quaternions, and baseline deltas, and bounded byte queues in Hirsel.
 
 Pure Hirsel, `authority: []`, depending only on `std@1`.
 
 ## Wire layout
 
-Bits are packed little-endian (LSB-first) within 32-bit words, matching Yojimbo's `BitWriter`: bit 0 is the least-significant bit of byte 0, and bits `0..32` form the first little-endian `u32` word via `list.put_word_le` / `list.word_le`. `finish` flushes trailing bits zero-padded to whole bytes. Every past-end read returns `Error(Truncated)` and latches the reader failed—never panicking and never returning zero.
+Bits are packed little-endian (LSB-first) within 32-bit words, matching Yojimbo's `BitWriter`: bit 0 is the least-significant bit of byte 0, and bits `0..32` form the first little-endian `u32` word via `list.put_word_le` / `list.word_le`. `finish` flushes trailing bits zero-padded to whole bytes. Every past-end read on the bit reader returns `Error(Truncated)` and latches the reader failed—never panicking and never returning zero.
 
 ## Example
 
@@ -27,6 +27,25 @@ let rot = bitpack.read_quat(mut r, 10)?
 let hp = bitpack.read_delta_int(mut r, 100, 0, 10000, 4)?
 ```
 
+## Bounded byte parsing
+
+Open a borrowed window with `cursor(input, lo, hi)`. Its positions and errors use
+offsets relative to `input`. Use `take_be[T]` or `take_le[T]` for fixed-width
+integers, the `take_u24_*` and `take_u48_*` functions for packed widths, and
+`take_bytes` or `subreader` for borrowed ranges. A short read leaves the position
+unchanged.
+
+`take_uleb128` reads within that window and commits the position only on success.
+`VarintPolicy` supplies the octet and value limits and selects whether the reader
+requires minimal encodings. `uleb128_len` reports the canonical width within
+those limits. `put_uleb128` appends the canonical encoding to pre-reserved
+`Bytes` and leaves the output unchanged on refusal.
+
+Use `open(cap)` for incremental input. `feed_prefix` returns the number of bytes
+accepted. The caller can retry the rest after processing and consuming `unread`
+bytes. `consume` advances the head without copying. A feed compacts the unread
+bytes only when the accepted prefix needs reclaimed tail space.
+
 ## Modules
 
 - `error.hirsel` — `Error` refusals and `bits_required` helpers.
@@ -34,6 +53,8 @@ let hp = bitpack.read_delta_int(mut r, 100, 0, 10000, 4)?
 - `model.hirsel` — Named symbol `Model` (`write_symbol`/`read_symbol`, fixed-width v1 backend ready for rANS).
 - `bounded.hirsel` — `write_bool`/`read_bool`, `write_int`/`read_int`, `write_uint`/`read_uint` (and `*_model` variants).
 - `aligned.hirsel` — `write_align`/`read_align`, `write_bytes`/`read_bytes`, `u8`/`u16`/`u24`/`u32`/`u48`/`u64`/`i16`/`i32`/`i64`/`f32`/`f64`, and standalone `ByteWriter`/`ByteReader` cursors.
+- `cursor.hirsel` — Bounded, non-sticky byte windows.
+- `queue.hirsel` — Bounded FIFO input with a contiguous unread view.
 - `varint.hirsel` — DWARF 5 §7.6 ULEB128 and SLEB128, plus zig-zag signed varints on both bit streams and byte cursors.
 - `quant.hirsel` — `FloatSpec`, `write_float`/`read_float` with round-trip error `<= res / 2`.
 - `quat.hirsel` — Smallest-three `Quat` packing (`write_quat`/`read_quat`) with per-component and unit-length error `<= step`.
