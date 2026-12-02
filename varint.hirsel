@@ -19,28 +19,19 @@ pub fn zigzag_decode(z: u64) -> i64 noalloc {
 
 /// Exact number of bytes ULEB128 uses for `value` (`1..=10`).
 pub fn uleb128_len(value: u64) -> u64 noalloc {
-    let mut v = value
-    let mut n: u64 = 1
-    while v >= 128 {
-        v >>= 7
-        n += 1
+    let bits: u64 = int.widen(bits_required(value))
+    if bits == 0 {
+        1
+    } else {
+        (bits + 6) / 7
     }
-    n
 }
 
 /// Exact number of bytes SLEB128 uses for `value` (`1..=10`).
 pub fn sleb128_len(value: i64) -> u64 noalloc {
-    let mut v = value
-    let mut n: u64 = 0
-    loop {
-        let byte: u8 = int.truncate(v & 0x7Fi64)
-        v >>= 7i64
-        n += 1
-        let sign_bit = (byte & 0x40u8) != 0
-        if (v == 0 && !sign_bit) || (v == -1 && sign_bit) {
-            return n
-        }
-    }
+    let non_sign_bits: u64 = int.truncate(value ^ (value >> 63i64))
+    let bits: u64 = int.widen(bits_required(non_sign_bits))
+    1 + bits / 7
 }
 
 /// Writes an unsigned 64-bit integer in DWARF 5 §7.6 ULEB128 format.

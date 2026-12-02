@@ -1,24 +1,24 @@
 /// Refusal reasons returned by bit-level and byte-aligned packing operations.
-pub type Error: key + send + shareable = Truncated | NonZeroPadding | OutOfRange | InvalidRange
-    | NonFinite | InvalidResolution | InvalidBitCount | Overflow | ZeroQuaternion
+pub type Error: key + send + shareable =
+    Truncated
+    | NonZeroPadding
+    | OutOfRange
+    | InvalidRange
+    | NonFinite
+    | InvalidResolution
+    | InvalidBitCount
+    | Overflow
+    | ZeroQuaternion
 
 /// Minimum number of bits needed to represent any unsigned integer in `0..=range`.
 /// Equals `ceil(log2(range + 1))`, with `bits_required(0) == 0`.
 pub fn bits_required(range: u64) -> u32 noalloc {
-    if range == 0 {
-        0
-    } else {
-        64 - int.leading_zeros(range)
-    }
+    64 - int.leading_zeros(range)
 }
 
 /// Minimum number of bits needed to represent any unsigned 32-bit integer in `0..=range`.
 pub fn bits_required_u32(range: u32) -> u32 noalloc {
-    if range == 0 {
-        0
-    } else {
-        32 - int.leading_zeros(range)
-    }
+    32 - int.leading_zeros(range)
 }
 
 /// Minimum number of bits needed to represent a signed integer in `[min, max]`.

@@ -306,12 +306,12 @@ pub fn bw_put_i64_le(mut w: ByteWriter, value: i64) {
 
 /// Appends a little-endian IEEE-754 `f32`.
 pub fn bw_put_f32_le(mut w: ByteWriter, value: f32) {
-    list.put_word_le(mut w.buf, float.to_bits32(value))
+    std.codec.put_f32(mut w.buf, value)
 }
 
 /// Appends a little-endian IEEE-754 `f64`.
 pub fn bw_put_f64_le(mut w: ByteWriter, value: f64) {
-    list.put_word_le(mut w.buf, float.to_bits64(value))
+    std.codec.put_f64(mut w.buf, value)
 }
 
 /// Appends raw bytes.

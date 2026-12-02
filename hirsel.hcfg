@@ -2,7 +2,7 @@ pkg_v1.Package(
     name: "hirsel.ai/bitpack",
     version: "1.0.0",
     min_hirsel: "0.4.4",
-    description: Some("Bit-level wire packer, symbol models, bounded integers, byte-aligned cursors, LEB128/zig-zag varints, quantized floats, smallest-three quaternions, and baseline deltas for realtime game state."),
+    description: Some("Bit-level wire packer, symbol models, bounded integers, byte-aligned cursors, LEB128/zig-zag varints, quantized floats, smallest-three quaternions, and baseline deltas for realtime simulation state."),
     charge: ChargeV1,
     sources: [
         ("error.hirsel", "bitpack"),
