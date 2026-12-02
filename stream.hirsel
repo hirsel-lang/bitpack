@@ -27,6 +27,14 @@ pub fn writer_on(take buf: Bytes) -> Writer noalloc {
     Writer(buf: take buf, scratch: 0, scratch_bits: 0, bits_written: 0)
 }
 
+/// Empties the writer in place while keeping its buffer capacity for reuse.
+pub fn reset(mut w: Writer) {
+    list.clear(mut w.buf)
+    w.scratch = 0
+    w.scratch_bits = 0
+    w.bits_written = 0
+}
+
 /// Total number of bits written to this writer since creation.
 pub fn bits_written(w: Writer) -> u64 noalloc {
     w.bits_written
@@ -207,6 +215,15 @@ pub fn reader_align_bits(r: Reader) -> u32 noalloc {
 /// Whether this reader has latched a refusal.
 pub fn is_failed(r: Reader) -> bool noalloc {
     r.failed
+}
+
+/// Resets the reader cursor back to bit 0 and clears any latched failure.
+pub fn reader_reset(mut r: Reader) noalloc {
+    r.bit_pos = 0
+    r.scratch = 0
+    r.scratch_bits = 0
+    r.byte_pos = 0
+    r.failed = false
 }
 
 fn refill(mut r: Reader) noalloc {

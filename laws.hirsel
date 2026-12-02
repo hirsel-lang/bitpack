@@ -1383,3 +1383,288 @@ fn law_truncation_every_bit_position_refused() -> Result[(), ()] {
         Ok(())
     })
 }
+
+// Compile-time proof that public value/spec types carry `send + shareable`.
+type SharedValueTypesProof: send + shareable {
+    float_spec: FloatSpec,
+    sym_model: Model,
+    rot: Quat,
+    err: Error
+}
+
+// --- Law 10: Writer/Reader reset zero-alloc reuse and parity ---
+/// Catches `reset(mut w)` leaking prior scratch/buffer/bit-count state, dropping
+/// preallocated capacity so refilling allocates under `bound bytes 0`, or
+/// `reader_reset`/`bw_reset`/`br_reset` failing to restore cursor state or clear
+/// a latched failure.
+@test
+fn law_writer_reset_zero_alloc_and_parity() -> Result[(), ()] {
+    let _proof = SharedValueTypesProof(float_spec: result.unwrap(float_spec((-1.0 : f32),
+        (1.0 : f32), (0.25 : f32))), sym_model: model(1, 15), rot: quat((0.0 : f32), (0.0 : f32),
+        (0.0 : f32), (1.0 : f32)), err: OutOfRange)
+    check_prop(120, packet_gen(), fn(p: StreamPacket) -> Result[(), String] {
+        // Fresh reference encoding.
+        let mut w_fresh = writer()
+        if write_packet(mut w_fresh, p) != Ok(()) {
+            return Error(string.from("fresh write_packet failed"))
+        }
+        let expected_bits = bits_written(w_fresh)
+        let expected_bytes = finish(take w_fresh)
+        // Preallocated writer dirtied with unaligned bits + words before reset.
+        let mut w_reuse = writer_with_capacity(list.len(expected_bytes) + 32)
+        if write_bits(mut w_reuse, 0x15u32, 5) != Ok(()) {
+            return Error(string.from("dirty prefix write failed"))
+        }
+        write_u64(mut w_reuse, 0xDEADBEEFCAFEBABEu64)
+        if write_bits(mut w_reuse, 0x3u32, 3) != Ok(()) {
+            return Error(string.from("dirty suffix write failed"))
+        }
+        // Reset and refill twice under `bound bytes 0`: must admit zero bytes.
+        let zero_alloc_res = bound bytes 0 {
+            reset(mut w_reuse)
+            let clean_after_reset = bits_written(w_reuse) == 0 && bytes_written(w_reuse) == 0
+            let r1 = write_packet(mut w_reuse, p)
+            reset(mut w_reuse)
+            let r2 = write_packet(mut w_reuse, p)
+            let reused_bits = bits_written(w_reuse)
+            let out = finish(take w_reuse)
+            (clean_after_reset, r1, r2, reused_bits, take out)
+        }
+        let Ok((clean_after_reset, r1, r2, reused_bits, reused_bytes)) = zero_alloc_res else {
+            return Error(string.from("writer reset + refill allocated under bound bytes 0"))
+        }
+        if !clean_after_reset || r1 != Ok(()) || r2 != Ok(()) {
+            return Error(string.from("writer reset failed to clear state or write_packet failed"))
+        }
+        if reused_bits != expected_bits || !bytes_equal(reused_bytes, expected_bytes) {
+            return Error(string.from("reset writer bytes diverged from fresh writer"))
+        }
+        // Reader reset clears cursor and latched failure, then re-reads identically.
+        let Ok(r0) = reader_bits(reused_bytes, reused_bits) else {
+            return Error(string.from("reader_bits failed"))
+        }
+        let mut r = r0
+        let _ = read_bits(mut r, 3)
+        // Force a latched Truncated failure by reading past total_bits.
+        while !is_failed(r) {
+            let _ = read_bits(mut r, 32)
+        }
+        reader_reset(mut r)
+        if is_failed(r) || bits_read(r) != 0 || bits_remaining(r) != reused_bits {
+            return Error(string.from("reader_reset did not clear cursor and failed state"))
+        }
+        if read_packet(mut r, list.len(p.raw)) != Ok(()) || bits_read(r) != reused_bits {
+            return Error(string.from("read_packet failed after reader_reset"))
+        }
+        // ByteWriter reset under bound bytes 0 and ByteReader reset.
+        let mut bw_fresh = byte_writer()
+        bw_put_u32_le(mut bw_fresh, p.u24_val)
+        bw_put_uleb128(mut bw_fresh, p.uleb)
+        bw_put_sleb128(mut bw_fresh, p.sleb)
+        bw_put_bytes(mut bw_fresh, p.raw)
+        let bw_expected = bw_finish(take bw_fresh)
+        let mut bw_reuse = byte_writer_with_capacity(list.len(bw_expected) + 16)
+        bw_put_u64_le(mut bw_reuse, 0x0123456789ABCDEFu64)
+        let bw_zero_res = bound bytes 0 {
+            bw_reset(mut bw_reuse)
+            let empty_ok = bw_len(bw_reuse) == 0
+            bw_put_u32_le(mut bw_reuse, p.u24_val)
+            bw_put_uleb128(mut bw_reuse, p.uleb)
+            bw_put_sleb128(mut bw_reuse, p.sleb)
+            bw_put_bytes(mut bw_reuse, p.raw)
+            (empty_ok, bw_finish(take bw_reuse))
+        }
+        let Ok((bw_empty_ok, bw_got)) = bw_zero_res else {
+            return Error(string.from("bw_reset + refill allocated under bound bytes 0"))
+        }
+        if !bw_empty_ok || !bytes_equal(bw_got, bw_expected) {
+            return Error(string.from("bw_reset bytes diverged from fresh ByteWriter"))
+        }
+        let mut br = byte_reader(bw_got)
+        let _ = br_skip(mut br, list.len(bw_got) + 1)
+        if !br_is_failed(br) {
+            return Error(string.from("expected ByteReader to latch failed state"))
+        }
+        br_reset(mut br)
+        if br_is_failed(br) || br_pos(br) != 0 || br_remaining(br) != list.len(bw_got) {
+            return Error(string.from("br_reset did not restore cursor and clear failed state"))
+        }
+        if br_read_u32_le(mut br) != Ok(p.u24_val) || br_read_uleb128(mut br) != Ok(p.uleb) ||
+            br_read_sleb128(mut br) != Ok(p.sleb) {
+            return Error(string.from("ByteReader read mismatch after br_reset"))
+        }
+        Ok(())
+    })
+}
+
+// --- Law 11: Exact-grid fast path matches 3-point f64 neighbour search oracle ---
+// Reference oracle: always runs the full 3-point f64 neighbour search.
+fn oracle_encode_quant_search(value: f32, spec: FloatSpec) -> Result[u64, Error] noalloc {
+    if !is_finite_f32(value) {
+        return Error(NonFinite)
+    }
+    if float.lt(value, spec.min) || float.gt(value, spec.max) {
+        return Error(OutOfRange)
+    }
+    let steps = model_max(spec.sym)
+    if steps == 0 {
+        return Ok(0u64)
+    }
+    let val64 = float.widen(value)
+    let norm = (val64 - spec.min64) / spec.span64
+    let scaled = norm * float.from_int(steps)
+    let rounded = float.floor(scaled + 0.5)
+    let mut est: u64 = if float.lt(rounded, 0.0) {
+        0
+    } else if float.gt(rounded, float.from_int(steps)) {
+        steps
+    } else {
+        let conv: Result[u64, FloatError] = float.to_int(rounded)
+        match conv {
+            Ok(v) => v,
+            Error(_) => steps,
+        }
+    }
+    if est > steps {
+        est = steps
+    }
+    let mut best_q = est
+    let mut best_err = float.abs(float.widen(decode_quant_f32(spec, est)) - val64)
+    if est > 0 {
+        let prev_q = est - 1
+        let prev_err = float.abs(float.widen(decode_quant_f32(spec, prev_q)) - val64)
+        if float.lt(prev_err, best_err) {
+            best_q = prev_q
+            best_err = prev_err
+        }
+    }
+    if est < steps {
+        let next_q = est + 1
+        let next_err = float.abs(float.widen(decode_quant_f32(spec, next_q)) - val64)
+        if float.lt(next_err, best_err) {
+            best_q = next_q
+        }
+    }
+    Ok(best_q)
+}
+
+fn read_written_float_code(value: f32, spec: FloatSpec) -> Result[u64, Error] {
+    let mut w = writer()
+    write_float_spec(mut w, value, spec)?
+    let bits = bits_written(w)
+    let raw = finish(take w)
+    let mut r = reader_bits(raw, bits)?
+    read_symbol(mut r, float_spec_symbol_model(spec))
+}
+
+type ExactGridCase {
+    min: f32,
+    max: f32,
+    res: f32,
+    value: f32
+}
+
+fn exact_grid_case_gen() -> std.prop.Gen[ExactGridCase] {
+    std.prop.make(fn(mut s: std.prop.Source) -> ExactGridCase {
+        let res_pow = std.prop.below(mut s, 7)
+        let res: f32 = match res_pow {
+            0 => (0.015625 : f32),
+            1 => (0.03125 : f32),
+            2 => (0.0625 : f32),
+            3 => (0.125 : f32),
+            4 => (0.25 : f32),
+            5 => (0.5 : f32),
+            _ => (1.0 : f32),
+        }
+        let min_steps = std.prop.draw(mut s, std.prop.i64_in(-4096, 4096))
+        let span_steps = 1 + std.prop.below(mut s, 4096)
+        let min_steps_f: f32 = float.from_int(min_steps)
+        let span_steps_f: f32 = float.from_int(span_steps)
+        let min: f32 = min_steps_f * res
+        let max: f32 = min + span_steps_f * res
+        let value: f32 = match std.prop.below(mut s, 5) {
+            0 => {
+                // Exact grid point.
+                let k = std.prop.below(mut s, span_steps + 1)
+                let kf: f64 = float.from_int(k)
+                float.narrow(float.widen(min) + kf * float.widen(res))
+            },
+            1 => {
+                // Exact midpoint between two adjacent grid points.
+                let k = std.prop.below(mut s, span_steps)
+                let kf: f64 = float.from_int(k)
+                float.narrow(float.widen(min) + (kf + 0.5) * float.widen(res))
+            },
+            2 => min,
+            3 => max,
+            _ => {
+                // Random value strictly between grid points.
+                let frac_num: f64 = float.from_int(std.prop.below(mut s, 1000001))
+                let frac = frac_num / 1000000.0
+                let v = float.narrow(float.widen(min) + frac * (float.widen(max) - float.widen(
+                    min)))
+                if float.lt(v, min) {
+                    min
+                } else if float.gt(v, max) {
+                    max
+                } else {
+                    v
+                }
+            },
+        }
+        ExactGridCase(min, max, res, value)
+    }, fn(_v: ExactGridCase, mut out: String) {
+        string.push(mut out, "ExactGridCase")
+    })
+}
+
+/// Catches the exact-grid fast path in `write_float_spec` producing a different
+/// quantized code than the 3-point f64 neighbour search on grid points, midpoints,
+/// near-zero half-step grids, or random values between grid points.
+@test
+fn law_float_spec_exact_grid_fast_path_matches_search() -> Result[(), ()] {
+    // 1. Exhaustive sweep of every grid point and midpoint on a 12-bit power-of-2 grid.
+    let spec12 = result.unwrap(float_spec((-32.0 : f32), (31.984375 : f32), (0.015625 : f32)))
+    if !spec12.exact_grid {
+        fail("expected power-of-2 grid [-32.0, 31.984375] @ 0.015625 to enable exact_grid")
+    }
+    let steps12 = float_spec_steps(spec12)
+    for k in 0u64 .. (steps12 + 1) {
+        let kf: f64 = float.from_int(k)
+        let gp = float.narrow((-32.0) + kf * 0.015625)
+        let got = read_written_float_code(gp, spec12)
+        let want = oracle_encode_quant_search(gp, spec12)
+        if got != want || got != Ok(k) {
+            fail("exact-grid fast path disagreed with search oracle on grid point")
+        }
+        if k < steps12 {
+            let mid = float.narrow((-32.0) + (kf + 0.5) * 0.015625)
+            if read_written_float_code(mid, spec12) != oracle_encode_quant_search(mid, spec12) {
+                fail("exact-grid fast path disagreed with search oracle on midpoint")
+            }
+        }
+    }
+    // 2. Half-step-around-zero grid where 0.0 is an exact midpoint: tiny negative f32
+    //    must still match the 3-point search and stay within res / 2.
+    let spec_half = result.unwrap(float_spec((-1.5 : f32), (1.5 : f32), (1.0 : f32)))
+    let tiny_neg = float.from_bits32(0xA5000000u32) // -2^-53
+    if read_written_float_code(tiny_neg, spec_half) != oracle_encode_quant_search(tiny_neg,
+        spec_half) {
+        fail("half-step-around-zero grid disagreed with search oracle on tiny negative value")
+    }
+    // 3. Random exact power-of-2 grids and random values between grid points.
+    check_prop(400, exact_grid_case_gen(), fn(c: ExactGridCase) -> Result[(), String] {
+        let Ok(spec) = float_spec(c.min, c.max, c.res) else {
+            return Error(string.from("float_spec rejected valid exact power-of-2 grid"))
+        }
+        if !spec.exact_grid {
+            return Error(string.from("expected power-of-2 grid to enable exact_grid fast path"))
+        }
+        let got = read_written_float_code(c.value, spec)
+        let want = oracle_encode_quant_search(c.value, spec)
+        if got != want {
+            return Error(string.from("exact-grid fast path code differed from neighbour search"))
+        }
+        Ok(())
+    })
+}

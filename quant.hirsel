@@ -6,13 +6,14 @@
 const MAX_QUANT_STEPS: f64 = 4294967295.0
 
 /// Precomputed wire parameters for a quantized `f32` field, backed by a symbol `Model`.
-pub opaque type FloatSpec {
+pub opaque type FloatSpec: send + shareable {
     min: f32,
     max: f32,
     res: f32,
     min64: f64,
     span64: f64,
-    sym: Model
+    sym: Model,
+    exact_grid: bool
 }
 
 fn ulp_f32(abs_val: f32) -> f64 noalloc {
@@ -36,6 +37,18 @@ fn is_exact_grid(min64: f64, step: f64, max_ulp: f64) -> bool noalloc {
     float.eq(a, float.floor(a)) && float.eq(b, float.floor(b))
 }
 
+// Whether `0.0` falls strictly inside `(min64, max64)` on a half-step midpoint
+// `(k + 0.5) * step`. Near such a midpoint, `val64 - min64` can round away tiny
+// sub-ULP offsets around 0, so the 3-point search stays active.
+fn zero_is_midpoint(min64: f64, max64: f64, step: f64) -> bool noalloc {
+    if !float.lt(min64, 0.0) || !float.gt(max64, 0.0) {
+        return false
+    }
+    let idx = (-min64) / step
+    let frac = idx - float.floor(idx)
+    float.eq(frac, 0.5)
+}
+
 /// Validates `(min, max, res)` and derives the symbol `Model` for field kind `id`.
 /// Refuses non-finite bounds with `NonFinite`, `min > max` with `InvalidRange`,
 /// and non-positive, non-finite, or over-32-bit resolutions with `InvalidResolution`.
@@ -57,7 +70,7 @@ pub fn float_spec_model(id: u32, min: f32, max: f32, res: f32) -> Result[FloatSp
         return Error(InvalidRange)
     }
     if float.eq(span64, 0.0) {
-        return Ok(FloatSpec(min, max, res, min64, span64: 0.0, sym: model(id, 0)))
+        return Ok(FloatSpec(min, max, res, min64, span64: 0.0, sym: model(id, 0), exact_grid: true))
     }
     let abs_min = float.abs(min)
     let abs_max = float.abs(max)
@@ -94,7 +107,10 @@ pub fn float_spec_model(id: u32, min: f32, max: f32, res: f32) -> Result[FloatSp
     } else {
         steps_raw
     }
-    Ok(FloatSpec(min, max, res, min64, span64, sym: model(id, steps)))
+    let actual_step = span64 / float.from_int(steps)
+    let exact_grid = is_exact_grid(min64, actual_step, max_ulp) && !zero_is_midpoint(min64, max64,
+        actual_step)
+    Ok(FloatSpec(min, max, res, min64, span64, sym: model(id, steps), exact_grid))
 }
 
 /// Validates `(min, max, res)` and derives the step count and wire width (model id 0).
@@ -160,6 +176,9 @@ fn encode_quant_code(value: f32, spec: FloatSpec) -> Result[u64, Error] noalloc 
     }
     if est > steps {
         est = steps
+    }
+    if spec.exact_grid {
+        return Ok(est)
     }
     // Check est and its immediate neighbors so f32 narrowing picks the closest grid point.
     let mut best_q = est

@@ -5,7 +5,7 @@
 // A later rANS backend maps the same Model id to a frequency table without changing
 // any call site.
 /// Identifies a field kind and its valid unsigned symbol alphabet `0..=max_symbol`.
-pub opaque type Model: key {
+pub opaque type Model: key + send + shareable {
     id: u32,
     max_symbol: u64,
     bits: u32

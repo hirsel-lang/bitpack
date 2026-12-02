@@ -229,6 +229,11 @@ pub fn byte_writer_on(take buf: Bytes) -> ByteWriter noalloc {
     ByteWriter(buf: take buf)
 }
 
+/// Empties the byte writer in place while keeping its buffer capacity for reuse.
+pub fn bw_reset(mut w: ByteWriter) {
+    list.clear(mut w.buf)
+}
+
 /// Current byte length of the writer's buffer.
 pub fn bw_len(w: ByteWriter) -> u64 noalloc {
     list.len(w.buf)
@@ -343,6 +348,12 @@ pub fn br_remaining(r: ByteReader) -> u64 noalloc {
 /// Whether the cursor has latched a refusal.
 pub fn br_is_failed(r: ByteReader) -> bool noalloc {
     r.failed
+}
+
+/// Resets the byte reader cursor back to offset 0 and clears any latched failure.
+pub fn br_reset(mut r: ByteReader) noalloc {
+    r.pos = 0
+    r.failed = false
 }
 
 fn br_take(mut r: ByteReader, len: u64) -> Result[u64, Error] noalloc {

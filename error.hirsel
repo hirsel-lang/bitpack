@@ -1,6 +1,6 @@
 /// Refusal reasons returned by bit-level and byte-aligned packing operations.
-pub type Error: key = Truncated | NonZeroPadding | OutOfRange | InvalidRange | NonFinite
-    | InvalidResolution | InvalidBitCount | Overflow | ZeroQuaternion
+pub type Error: key + send + shareable = Truncated | NonZeroPadding | OutOfRange | InvalidRange
+    | NonFinite | InvalidResolution | InvalidBitCount | Overflow | ZeroQuaternion
 
 /// Minimum number of bits needed to represent any unsigned integer in `0..=range`.
 /// Equals `ceil(log2(range + 1))`, with `bits_required(0) == 0`.

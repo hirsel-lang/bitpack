@@ -12,7 +12,7 @@ const MIN_QUAT_BITS: u32 = 4
 const MAX_QUAT_BITS: u32 = 24
 
 /// A 3D rotation quaternion `(x, y, z, w)`.
-pub type Quat {
+pub type Quat: send + shareable {
     x: f32,
     y: f32,
     z: f32,
