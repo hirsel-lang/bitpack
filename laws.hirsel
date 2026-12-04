@@ -753,8 +753,8 @@ fn quant_case_gen() -> std.prop.Gen[QuantCase] {
             _ => {
                 let frac_num: f64 = float.from_int(std.prop.below(mut s, 1000001))
                 let frac = frac_num / 1000000.0
-                let v = float.narrow(float.widen(min) + frac * (float.widen(max) - float.widen(
-                    min)))
+                let v = float.narrow(
+                    float.widen(min) + frac * (float.widen(max) - float.widen(min)))
                 if float.lt(v, min) {
                     min
                 } else if float.gt(v, max) {
@@ -906,9 +906,10 @@ fn law_quaternion_smallest_three_bounds() -> Result[(), ()] {
     let mut we = writer()
     if write_quat(mut we, quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (0.0 : f32)), 10) != Error(
         ZeroQuaternion) || write_quat(mut we, quat(nan32, (0.0 : f32), (0.0 : f32), (1.0 : f32)),
-        10) != Error(NonFinite) || write_quat(mut we, quat((0.0 : f32), (0.0 : f32), (0.0 : f32),
-        (1.0 : f32)), 3) != Error(InvalidBitCount) || write_quat(mut we, quat((0.0 : f32),
-        (0.0 : f32), (0.0 : f32), (1.0 : f32)), 25) != Error(InvalidBitCount) {
+        10) != Error(NonFinite) || write_quat(mut we,
+        quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)), 3) != Error(InvalidBitCount) ||
+        write_quat(mut we, quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)), 25) != Error(
+        InvalidBitCount) {
         fail("write_quat failed to refuse zero, NaN, or invalid bit count")
     }
     // Corrupt wire quaternion where all 3 kept components are max (+1/sqrt(2) -> sum_sq = 1.5 > 1.0).
@@ -1116,8 +1117,8 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
             }
             let max_small: u64 = 1u64 << int.widen(c.small_bits - 1)
             if mag <= max_small && d_bits >= int.widen(full_bits) {
-                return Error(string.from(
-                    "small delta did not use fewer bits than full bounded int"))
+                return Error(
+                    string.from("small delta did not use fewer bits than full bounded int"))
             }
         }
         let ddata = finish(take wd)
@@ -1258,8 +1259,8 @@ fn packet_gen() -> std.prop.Gen[StreamPacket] {
         let rz: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-100, 100)))
         let rw: f32 = float.from_int(1 + std.prop.below(mut s, 100))
         let delta_val = std.prop.draw(mut s, std.prop.i64_in(-1000, 1000))
-        StreamPacket(flag, bounded, u24_val, raw: take raw, uleb, sleb, zz, qfloat, rot: quat(rx,
-            ry, rz, rw), delta_val)
+        StreamPacket(flag, bounded, u24_val, raw: take raw, uleb, sleb, zz, qfloat,
+            rot: quat(rx, ry, rz, rw), delta_val)
     }, fn(_v: StreamPacket, mut out: String) {
         string.push(mut out, "StreamPacket")
     })
@@ -1362,8 +1363,8 @@ fn law_truncation_every_bit_position_refused() -> Result[(), ()] {
                                             Error(e) => Error(e),
                                             Ok(_) => match br_read_zigzag(mut br) {
                                                 Error(e) => Error(e),
-                                                Ok(_) => match br_read_bytes(mut br, list.len(
-                                                    p.raw)) {
+                                                Ok(_) => match br_read_bytes(mut br,
+                                                    list.len(p.raw)) {
                                                     Error(e) => Error(e),
                                                     Ok(_) => Ok(()),
                                                 },
@@ -1399,9 +1400,10 @@ type SharedValueTypesProof: send + shareable {
 /// a latched failure.
 @test
 fn law_writer_reset_zero_alloc_and_parity() -> Result[(), ()] {
-    let _proof = SharedValueTypesProof(float_spec: result.unwrap(float_spec((-1.0 : f32),
-        (1.0 : f32), (0.25 : f32))), sym_model: model(1, 15), rot: quat((0.0 : f32), (0.0 : f32),
-        (0.0 : f32), (1.0 : f32)), err: OutOfRange)
+    let _proof = SharedValueTypesProof(
+        float_spec: result.unwrap(float_spec((-1.0 : f32), (1.0 : f32), (0.25 : f32))),
+        sym_model: model(1, 15), rot: quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)),
+        err: OutOfRange)
     check_prop(120, packet_gen(), fn(p: StreamPacket) -> Result[(), String] {
         // Fresh reference encoding.
         let mut w_fresh = writer()
@@ -1601,8 +1603,8 @@ fn exact_grid_case_gen() -> std.prop.Gen[ExactGridCase] {
                 // Random value strictly between grid points.
                 let frac_num: f64 = float.from_int(std.prop.below(mut s, 1000001))
                 let frac = frac_num / 1000000.0
-                let v = float.narrow(float.widen(min) + frac * (float.widen(max) - float.widen(
-                    min)))
+                let v = float.narrow(
+                    float.widen(min) + frac * (float.widen(max) - float.widen(min)))
                 if float.lt(v, min) {
                     min
                 } else if float.gt(v, max) {
@@ -1699,14 +1701,14 @@ fn law_cursor_endian_words_and_atomic_short() -> Result[(), ()] {
             assert(position(be64) == 9)
         }
         assert(position(frame) == 9)
-        assert((take_be(mut frame) : Result[u8, Short]) == Error(Short(at: 9, needed: 1,
-            remaining: 0)))
+        assert((take_be(mut frame) : Result[u8, Short]) == Error(
+            Short(at: 9, needed: 1, remaining: 0)))
         assert(position(frame) == 9)
         let mut le64 = expect_cursor(input, 1, 9)
         assert((take_le(mut le64) : Result[u64, Short]) == Ok(0xf6543210efcdab89u64))
         let mut be48 = expect_cursor(input, 1, 7)
-        assert((take_be(mut be48) : Result[u64, Short]) == Error(Short(at: 1, needed: 8,
-            remaining: 6)))
+        assert((take_be(mut be48) : Result[u64, Short]) == Error(
+            Short(at: 1, needed: 8, remaining: 6)))
         {
             let Error(short_bytes) = take_bytes(mut be48, U64_MAX) else {
                 fail("slice past window admitted")
@@ -1853,8 +1855,9 @@ fn law_checked_uleb128_policy_and_atomic_refusals() -> Result[(), ()] {
         assert(take_uleb128(mut too_large, DWARF_ULEB128) == Error(ValueOverflow(10)))
         assert(position(too_large) == 1)
         let mut unterminated = expect_cursor(continuation, 1, 12)
-        assert(take_uleb128(mut unterminated, VarintPolicy(max_octets: 11, max_value: U64_MAX,
-            minimal: false)) == Error(ValueOverflow(10)))
+        assert(take_uleb128(mut unterminated,
+            VarintPolicy(max_octets: 11, max_value: U64_MAX, minimal: false)) == Error(
+            ValueOverflow(10)))
         assert(position(unterminated) == 1)
         let mut limited = expect_cursor(input, 1, 3)
         assert(take_uleb128(mut limited, one_octet) == Error(OctetLimit(1)))
@@ -1889,7 +1892,7 @@ fn law_bounded_queue_matches_fifo_through_compaction() -> Result[(), ()] {
         fail("impossible storage request admitted")
     }
     // A feed is followed by a consume. Retry the unaccepted suffix on the next feed.
-    let schedule: Inline[(u64, u64), 12] =[
+    let schedule: Inline[(u64, u64), 12] = [
         (4, 2),
         (2, 0),
         (3, 0),
