@@ -166,8 +166,15 @@ pub opaque scoped type Reader {
 /// Creates a bit reader over all bytes of `data`.
 pub fn reader(data: Bytes) -> Reader in data noalloc {
     let n = list.len(data)
-    Reader(data: view data, total_bits: n * 8, bit_pos: 0, scratch: 0, scratch_bits: 0, byte_pos: 0,
-        failed: false)
+    Reader(
+        data: view data,
+        total_bits: n * 8,
+        bit_pos: 0,
+        scratch: 0,
+        scratch_bits: 0,
+        byte_pos: 0,
+        failed: false,
+    )
 }
 
 /// Creates a bit reader limited to the first `bit_len` bits of `data`.
@@ -179,8 +186,15 @@ pub fn reader_bits(data: Bytes, bit_len: u64) -> Result[Reader, Error] in data n
     if whole > n || (rem != 0 && whole == n) {
         return Error(OutOfRange)
     }
-    Ok(Reader(data: view data, total_bits: bit_len, bit_pos: 0, scratch: 0, scratch_bits: 0,
-        byte_pos: 0, failed: false))
+    Ok(Reader(
+        data: view data,
+        total_bits: bit_len,
+        bit_pos: 0,
+        scratch: 0,
+        scratch_bits: 0,
+        byte_pos: 0,
+        failed: false,
+    ))
 }
 
 /// Total number of bits consumed from this reader so far.

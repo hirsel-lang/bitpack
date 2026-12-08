@@ -17,8 +17,11 @@ fn oracle_bits_required(range: u64) -> u32 {
     k
 }
 
-fn check_prop[T](cases: u64, take g: std.prop.Gen[T], take law: own fn(T) -> Result[(), String]) ->
-    Result[(), ()] {
+fn check_prop[T](
+    cases: u64,
+    take g: std.prop.Gen[T],
+    take law: own fn(T) -> Result[(), String],
+) -> Result[(), ()] {
     let mut cfg = std.prop.config()
     cfg.cases = cases
     cfg.case_steps = 50000000
@@ -62,27 +65,30 @@ type BitOp {
 }
 
 fn bit_ops_gen() -> std.prop.Gen[List[BitOp]] {
-    let op_gen = std.prop.make(fn(mut s: std.prop.Source) -> BitOp {
-        let bits: u32 = int.narrow(std.prop.below(mut s, 65))
-        let value: u64 = if bits == 0 {
-            0
-        } else {
-            let max_v: u64 = if bits == 64 {
-                U64_MAX
+    let op_gen = std.prop.make(
+        fn(mut s: std.prop.Source) -> BitOp {
+            let bits: u32 = int.narrow(std.prop.below(mut s, 65))
+            let value: u64 = if bits == 0 {
+                0
             } else {
-                (1u64 << int.widen(bits)) - 1
+                let max_v: u64 = if bits == 64 {
+                    U64_MAX
+                } else {
+                    (1u64 << int.widen(bits)) - 1
+                }
+                match std.prop.below(mut s, 5) {
+                    0 => 0,
+                    1 => max_v,
+                    2 => 1,
+                    _ => std.prop.word(mut s) & max_v,
+                }
             }
-            match std.prop.below(mut s, 5) {
-                0 => 0,
-                1 => max_v,
-                2 => 1,
-                _ => std.prop.word(mut s) & max_v,
-            }
-        }
-        BitOp(bits, value)
-    }, fn(_v: BitOp, mut out: String) {
-        string.push(mut out, "BitOp")
-    })
+            BitOp(bits, value)
+        },
+        fn(_v: BitOp, mut out: String) {
+            string.push(mut out, "BitOp")
+        },
+    )
     std.prop.list_of(take op_gen, 1, 24)
 }
 
@@ -92,8 +98,10 @@ fn bit_ops_gen() -> std.prop.Gen[List[BitOp]] {
 fn law_bit_stream_round_trip() -> Result[(), ()] {
     // Explicit little-endian 32-bit word layout check (Yojimbo BitWriter wire order).
     let mut w0 = writer()
-    if write_bits(mut w0, 0x5u32, 3) != Ok(()) || write_bits(mut w0, 0x1Au32, 5) != Ok(()) ||
-        write_bits(mut w0, 0xBEEFu32, 16) != Ok(()) || write_bits(mut w0, 0xABu32, 8) != Ok(()) {
+    if write_bits(mut w0, 0x5u32, 3) != Ok(())
+        || write_bits(mut w0, 0x1Au32, 5) != Ok(())
+        || write_bits(mut w0, 0xBEEFu32, 16) != Ok(())
+        || write_bits(mut w0, 0xABu32, 8) != Ok(()) {
         fail("fixed bit layout write failed")
     }
     // Bits 0..3 = 0b101, bits 3..8 = 0b11010 -> byte 0 = (0x1A << 3) | 5 = 0xD5.
@@ -106,61 +114,66 @@ fn law_bit_stream_round_trip() -> Result[(), ()] {
     }
     // Out-of-range value and invalid bit count refusals.
     let mut w_err = writer()
-    if write_bits(mut w_err, 8, 3) != Error(OutOfRange) || write_bits(mut w_err, 1, 0) != Error(
-        OutOfRange) || write_bits(mut w_err, 0, 33) != Error(InvalidBitCount) || write_bits64(
-        mut w_err, 0, 65) != Error(InvalidBitCount) || write_bits64(mut w_err, 16, 4) != Error(
-        OutOfRange) {
+    if write_bits(mut w_err, 8, 3) != Error(OutOfRange)
+        || write_bits(mut w_err, 1, 0) != Error(OutOfRange)
+        || write_bits(mut w_err, 0, 33) != Error(InvalidBitCount)
+        || write_bits64(mut w_err, 0, 65) != Error(InvalidBitCount)
+        || write_bits64(mut w_err, 16, 4) != Error(OutOfRange) {
         fail("writer failed to refuse invalid bit count or out-of-range bits")
     }
-    check_prop(200, bit_ops_gen(), fn(ops: List[BitOp]) -> Result[(), String] {
-        let mut w = writer()
-        let mut expected_bits: u64 = 0
-        for op in ops {
-            if op.bits <= 32 {
-                let res = write_bits(mut w, int.truncate(op.value), op.bits)
-                if res != Ok(()) {
-                    return Error(string.from("write_bits failed on in-range value"))
+    check_prop(
+        200,
+        bit_ops_gen(),
+        fn(ops: List[BitOp]) -> Result[(), String] {
+            let mut w = writer()
+            let mut expected_bits: u64 = 0
+            for op in ops {
+                if op.bits <= 32 {
+                    let res = write_bits(mut w, int.truncate(op.value), op.bits)
+                    if res != Ok(()) {
+                        return Error(string.from("write_bits failed on in-range value"))
+                    }
+                } else {
+                    let res = write_bits64(mut w, op.value, op.bits)
+                    if res != Ok(()) {
+                        return Error(string.from("write_bits64 failed on in-range value"))
+                    }
                 }
-            } else {
-                let res = write_bits64(mut w, op.value, op.bits)
-                if res != Ok(()) {
-                    return Error(string.from("write_bits64 failed on in-range value"))
+                expected_bits += int.widen(op.bits)
+            }
+            if bits_written(w) != expected_bits {
+                return Error(string.from("bits_written mismatch"))
+            }
+            let data = finish(take w)
+            if list.len(data) != (expected_bits + 7) / 8 {
+                return Error(string.from("finish byte length mismatch"))
+            }
+            let Ok(r0) = reader_bits(data, expected_bits) else {
+                return Error(string.from("reader_bits rejected valid length"))
+            }
+            let mut r = r0
+            for op in ops {
+                let got = if op.bits <= 32 {
+                    match read_bits(mut r, op.bits) {
+                        Ok(v) => int.widen(v),
+                        Error(_) => return Error(string.from("read_bits failed unexpectedly")),
+                    }
+                } else {
+                    match read_bits64(mut r, op.bits) {
+                        Ok(v) => v,
+                        Error(_) => return Error(string.from("read_bits64 failed unexpectedly")),
+                    }
+                }
+                if got != op.value {
+                    return Error(string.from("bit round-trip value mismatch"))
                 }
             }
-            expected_bits += int.widen(op.bits)
-        }
-        if bits_written(w) != expected_bits {
-            return Error(string.from("bits_written mismatch"))
-        }
-        let data = finish(take w)
-        if list.len(data) != (expected_bits + 7) / 8 {
-            return Error(string.from("finish byte length mismatch"))
-        }
-        let Ok(r0) = reader_bits(data, expected_bits) else {
-            return Error(string.from("reader_bits rejected valid length"))
-        }
-        let mut r = r0
-        for op in ops {
-            let got = if op.bits <= 32 {
-                match read_bits(mut r, op.bits) {
-                    Ok(v) => int.widen(v),
-                    Error(_) => return Error(string.from("read_bits failed unexpectedly")),
-                }
-            } else {
-                match read_bits64(mut r, op.bits) {
-                    Ok(v) => v,
-                    Error(_) => return Error(string.from("read_bits64 failed unexpectedly")),
-                }
+            if bits_read(r) != expected_bits || bits_remaining(r) != 0 {
+                return Error(string.from("reader position mismatch after round trip"))
             }
-            if got != op.value {
-                return Error(string.from("bit round-trip value mismatch"))
-            }
-        }
-        if bits_read(r) != expected_bits || bits_remaining(r) != 0 {
-            return Error(string.from("reader position mismatch after round trip"))
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
 
 // --- Law 2: Bounded integers bit width oracle, round trip, and range refusals ---
@@ -171,49 +184,52 @@ type IntCase {
 }
 
 fn int_case_gen() -> std.prop.Gen[IntCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> IntCase {
-        let mode = std.prop.below(mut s, 6)
-        let (min, max): (i64, i64) = if mode == 0 {
-            let v = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
-            (v, v)
-        } else if mode == 1 {
-            (I64_MIN, I64_MAX)
-        } else if mode == 2 {
-            let lo = std.prop.draw(mut s, std.prop.i64_in(-1000, 1000))
-            let span: i64 = int.narrow(std.prop.below(mut s, 64))
-            (lo, lo + span)
-        } else if mode == 3 {
-            (I64_MIN, I64_MIN + int.narrow(std.prop.below(mut s, 256)))
-        } else if mode == 4 {
-            (I64_MAX - int.narrow(std.prop.below(mut s, 256)), I64_MAX)
-        } else {
-            let a = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
-            let b = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
-            if a <= b {
-                (a, b)
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> IntCase {
+            let mode = std.prop.below(mut s, 6)
+            let (min, max): (i64, i64) = if mode == 0 {
+                let v = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
+                (v, v)
+            } else if mode == 1 {
+                (I64_MIN, I64_MAX)
+            } else if mode == 2 {
+                let lo = std.prop.draw(mut s, std.prop.i64_in(-1000, 1000))
+                let span: i64 = int.narrow(std.prop.below(mut s, 64))
+                (lo, lo + span)
+            } else if mode == 3 {
+                (I64_MIN, I64_MIN + int.narrow(std.prop.below(mut s, 256)))
+            } else if mode == 4 {
+                (I64_MAX - int.narrow(std.prop.below(mut s, 256)), I64_MAX)
             } else {
-                (b, a)
+                let a = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
+                let b = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
+                if a <= b {
+                    (a, b)
+                } else {
+                    (b, a)
+                }
             }
-        }
-        let value = match std.prop.below(mut s, 5) {
-            0 => min,
-            1 => max,
-            2 => if min <= 0 && 0 <= max {
-                0
-            } else {
-                min
-            },
-            3 => if min <= -1 && -1 <= max {
-                -1
-            } else {
-                max
-            },
-            _ => std.prop.draw(mut s, std.prop.i64_in(min, max)),
-        }
-        IntCase(min, max, value)
-    }, fn(_v: IntCase, mut out: String) {
-        string.push(mut out, "IntCase")
-    })
+            let value = match std.prop.below(mut s, 5) {
+                0 => min,
+                1 => max,
+                2 => if min <= 0 && 0 <= max {
+                    0
+                } else {
+                    min
+                },
+                3 => if min <= -1 && -1 <= max {
+                    -1
+                } else {
+                    max
+                },
+                _ => std.prop.draw(mut s, std.prop.i64_in(min, max)),
+            }
+            IntCase(min, max, value)
+        },
+        fn(_v: IntCase, mut out: String) {
+            string.push(mut out, "IntCase")
+        },
+    )
 }
 
 type UintCase {
@@ -223,36 +239,39 @@ type UintCase {
 }
 
 fn uint_case_gen() -> std.prop.Gen[UintCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> UintCase {
-        let mode = std.prop.below(mut s, 4)
-        let (min, max): (u64, u64) = if mode == 0 {
-            let v = std.prop.word(mut s)
-            (v, v)
-        } else if mode == 1 {
-            (0, U64_MAX)
-        } else if mode == 2 {
-            let lo = std.prop.below(mut s, 1024)
-            let span = std.prop.below(mut s, 1024)
-            (lo, lo + span)
-        } else {
-            let a = std.prop.word(mut s)
-            let b = std.prop.word(mut s)
-            if a <= b {
-                (a, b)
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> UintCase {
+            let mode = std.prop.below(mut s, 4)
+            let (min, max): (u64, u64) = if mode == 0 {
+                let v = std.prop.word(mut s)
+                (v, v)
+            } else if mode == 1 {
+                (0, U64_MAX)
+            } else if mode == 2 {
+                let lo = std.prop.below(mut s, 1024)
+                let span = std.prop.below(mut s, 1024)
+                (lo, lo + span)
             } else {
-                (b, a)
+                let a = std.prop.word(mut s)
+                let b = std.prop.word(mut s)
+                if a <= b {
+                    (a, b)
+                } else {
+                    (b, a)
+                }
             }
-        }
-        let value = match std.prop.below(mut s, 4) {
-            0 => min,
-            1 => max,
-            2 => min + (max - min) / 2,
-            _ => std.prop.draw(mut s, std.prop.u64_in(min, max)),
-        }
-        UintCase(min, max, value)
-    }, fn(_v: UintCase, mut out: String) {
-        string.push(mut out, "UintCase")
-    })
+            let value = match std.prop.below(mut s, 4) {
+                0 => min,
+                1 => max,
+                2 => min + (max - min) / 2,
+                _ => std.prop.draw(mut s, std.prop.u64_in(min, max)),
+            }
+            UintCase(min, max, value)
+        },
+        fn(_v: UintCase, mut out: String) {
+            string.push(mut out, "UintCase")
+        },
+    )
 }
 
 /// Catches wrong bits_required(range) width vs ceil(log2(range + 1)), signed overflow
@@ -273,92 +292,104 @@ fn law_bounded_int_exact_bits_and_refusals() -> Result[(), ()] {
     }
     // InvalidRange when min > max.
     let mut wi = writer()
-    if write_int(mut wi, 5, 10, 4) != Error(InvalidRange) || write_uint(mut wi, 5, 10, 4) != Error(
-        InvalidRange) {
+    if write_int(mut wi, 5, 10, 4) != Error(InvalidRange)
+        || write_uint(mut wi, 5, 10, 4) != Error(InvalidRange) {
         fail("bounded int write failed to refuse min > max")
     }
-    check_prop(300, int_case_gen(), fn(c: IntCase) -> Result[(), String] {
-        let umin: u64 = int.truncate(c.min)
-        let umax: u64 = int.truncate(c.max)
-        let range = int.wrapping_sub(umax, umin)
-        let expected_bits = oracle_bits_required(range)
-        if bits_required(range) != expected_bits {
-            return Error(string.from("bits_required disagrees with ceil(log2(range + 1)) oracle"))
-        }
-        let mut w = writer()
-        // Out-of-range write must refuse without advancing bits_written.
-        if c.min > I64_MIN {
-            if write_int(mut w, c.min - 1, c.min, c.max) != Error(OutOfRange) || bits_written(w) !=
-                0 {
-                return Error(string.from("write_int failed to refuse value < min cleanly"))
+    check_prop(
+        300,
+        int_case_gen(),
+        fn(c: IntCase) -> Result[(), String] {
+            let umin: u64 = int.truncate(c.min)
+            let umax: u64 = int.truncate(c.max)
+            let range = int.wrapping_sub(umax, umin)
+            let expected_bits = oracle_bits_required(range)
+            if bits_required(range) != expected_bits {
+                return Error(string.from(
+                    "bits_required disagrees with ceil(log2(range + 1)) oracle",
+                ))
             }
-        }
-        if c.max < I64_MAX {
-            if write_int(mut w, c.max + 1, c.min, c.max) != Error(OutOfRange) || bits_written(w) !=
-                0 {
-                return Error(string.from("write_int failed to refuse value > max cleanly"))
+            let mut w = writer()
+            // Out-of-range write must refuse without advancing bits_written.
+            if c.min > I64_MIN {
+                if write_int(mut w, c.min - 1, c.min, c.max) != Error(OutOfRange)
+                    || bits_written(w) != 0 {
+                    return Error(string.from("write_int failed to refuse value < min cleanly"))
+                }
             }
-        }
-        if write_int(mut w, c.value, c.min, c.max) != Ok(()) {
-            return Error(string.from("write_int refused valid in-range value"))
-        }
-        if bits_written(w) != int.widen(expected_bits) {
-            return Error(string.from("write_int did not use exactly bits_required(max - min) bits"))
-        }
-        let data = finish(take w)
-        let Ok(r0) = reader_bits(data, int.widen(expected_bits)) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut r = r0
-        match read_int(mut r, c.min, c.max) {
-            Ok(got) => if got != c.value {
-                return Error(string.from("read_int round-trip mismatch"))
-            },
-            Error(_) => return Error(string.from("read_int failed on valid data")),
-        }
-        if bits_read(r) != int.widen(expected_bits) {
-            return Error(string.from("read_int consumed wrong bit count"))
-        }
-        Ok(())
-    })?
-    check_prop(200, uint_case_gen(), fn(c: UintCase) -> Result[(), String] {
-        let range = c.max - c.min
-        let expected_bits = oracle_bits_required(range)
-        if bits_required(range) != expected_bits {
-            return Error(string.from("bits_required disagrees with oracle for u64"))
-        }
-        let mut w = writer()
-        if c.min > 0 {
-            if write_uint(mut w, c.min - 1, c.min, c.max) != Error(OutOfRange) || bits_written(w) !=
-                0 {
-                return Error(string.from("write_uint failed to refuse value < min"))
+            if c.max < I64_MAX {
+                if write_int(mut w, c.max + 1, c.min, c.max) != Error(OutOfRange)
+                    || bits_written(w) != 0 {
+                    return Error(string.from("write_int failed to refuse value > max cleanly"))
+                }
             }
-        }
-        if c.max < U64_MAX {
-            if write_uint(mut w, c.max + 1, c.min, c.max) != Error(OutOfRange) || bits_written(w) !=
-                0 {
-                return Error(string.from("write_uint failed to refuse value > max"))
+            if write_int(mut w, c.value, c.min, c.max) != Ok(()) {
+                return Error(string.from("write_int refused valid in-range value"))
             }
-        }
-        if write_uint(mut w, c.value, c.min, c.max) != Ok(()) {
-            return Error(string.from("write_uint refused valid value"))
-        }
-        if bits_written(w) != int.widen(expected_bits) {
-            return Error(string.from("write_uint used wrong bit count"))
-        }
-        let data = finish(take w)
-        let Ok(r0) = reader_bits(data, int.widen(expected_bits)) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut r = r0
-        match read_uint(mut r, c.min, c.max) {
-            Ok(got) => if got != c.value {
-                return Error(string.from("read_uint round-trip mismatch"))
-            },
-            Error(_) => return Error(string.from("read_uint failed on valid data")),
-        }
-        Ok(())
-    })
+            if bits_written(w) != int.widen(expected_bits) {
+                return Error(string.from(
+                    "write_int did not use exactly bits_required(max - min) bits",
+                ))
+            }
+            let data = finish(take w)
+            let Ok(r0) = reader_bits(data, int.widen(expected_bits)) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut r = r0
+            match read_int(mut r, c.min, c.max) {
+                Ok(got) => if got != c.value {
+                    return Error(string.from("read_int round-trip mismatch"))
+                },
+                Error(_) => return Error(string.from("read_int failed on valid data")),
+            }
+            if bits_read(r) != int.widen(expected_bits) {
+                return Error(string.from("read_int consumed wrong bit count"))
+            }
+            Ok(())
+        },
+    )?
+    check_prop(
+        200,
+        uint_case_gen(),
+        fn(c: UintCase) -> Result[(), String] {
+            let range = c.max - c.min
+            let expected_bits = oracle_bits_required(range)
+            if bits_required(range) != expected_bits {
+                return Error(string.from("bits_required disagrees with oracle for u64"))
+            }
+            let mut w = writer()
+            if c.min > 0 {
+                if write_uint(mut w, c.min - 1, c.min, c.max) != Error(OutOfRange)
+                    || bits_written(w) != 0 {
+                    return Error(string.from("write_uint failed to refuse value < min"))
+                }
+            }
+            if c.max < U64_MAX {
+                if write_uint(mut w, c.max + 1, c.min, c.max) != Error(OutOfRange)
+                    || bits_written(w) != 0 {
+                    return Error(string.from("write_uint failed to refuse value > max"))
+                }
+            }
+            if write_uint(mut w, c.value, c.min, c.max) != Ok(()) {
+                return Error(string.from("write_uint refused valid value"))
+            }
+            if bits_written(w) != int.widen(expected_bits) {
+                return Error(string.from("write_uint used wrong bit count"))
+            }
+            let data = finish(take w)
+            let Ok(r0) = reader_bits(data, int.widen(expected_bits)) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut r = r0
+            match read_uint(mut r, c.min, c.max) {
+                Ok(got) => if got != c.value {
+                    return Error(string.from("read_uint round-trip mismatch"))
+                },
+                Error(_) => return Error(string.from("read_uint failed on valid data")),
+            }
+            Ok(())
+        },
+    )
 }
 
 // --- Law 3: Byte-aligned forms and ByteWriter/ByteReader cursors ---
@@ -382,38 +413,58 @@ type AlignedCase {
 }
 
 fn aligned_case_gen() -> std.prop.Gen[AlignedCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> AlignedCase {
-        let prefix_bits: u32 = int.narrow(std.prop.below(mut s, 14))
-        let pmask: u64 = if prefix_bits == 0 {
-            0
-        } else {
-            (1u64 << int.widen(prefix_bits)) - 1
-        }
-        let prefix_val: u32 = int.truncate(std.prop.word(mut s) & pmask)
-        let payload = std.prop.draw(mut s, std.prop.bytes_of(0, 40))
-        let v_u8 = std.prop.draw(mut s, std.prop.u8_any())
-        let v_u16: u16 = int.truncate(std.prop.draw(mut s, std.prop.u64_in(0, 65535)))
-        let v_u24: u32 = int.truncate(std.prop.draw(mut s, std.prop.u64_in(0, 0xFFFFFF)))
-        let v_u32: u32 = int.truncate(std.prop.draw(mut s, std.prop.u64_in(0, 0xFFFFFFFF)))
-        let v_u48: u64 = std.prop.draw(mut s, std.prop.u64_in(0, 0xFFFFFFFFFFFF))
-        let v_u64: u64 = std.prop.draw(mut s, std.prop.u64_in(0, U64_MAX))
-        let v_i16: i16 = int.narrow(std.prop.draw(mut s, std.prop.i64_in(-32768, 32767)))
-        let v_i32: i32 = int.narrow(std.prop.draw(mut s, std.prop.i64_in(-2147483648, 2147483647)))
-        let v_i64: i64 = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
-        let v_f32_bits: u32 = int.truncate(std.prop.word(mut s))
-        let v_f64_bits: u64 = std.prop.word(mut s)
-        let tail_bits: u32 = int.narrow(std.prop.below(mut s, 12))
-        let tmask: u64 = if tail_bits == 0 {
-            0
-        } else {
-            (1u64 << int.widen(tail_bits)) - 1
-        }
-        let tail_val: u32 = int.truncate(std.prop.word(mut s) & tmask)
-        AlignedCase(prefix_bits, prefix_val, payload: take payload, v_u8, v_u16, v_u24, v_u32,
-            v_u48, v_u64, v_i16, v_i32, v_i64, v_f32_bits, v_f64_bits, tail_bits, tail_val)
-    }, fn(_v: AlignedCase, mut out: String) {
-        string.push(mut out, "AlignedCase")
-    })
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> AlignedCase {
+            let prefix_bits: u32 = int.narrow(std.prop.below(mut s, 14))
+            let pmask: u64 = if prefix_bits == 0 {
+                0
+            } else {
+                (1u64 << int.widen(prefix_bits)) - 1
+            }
+            let prefix_val: u32 = int.truncate(std.prop.word(mut s) & pmask)
+            let payload = std.prop.draw(mut s, std.prop.bytes_of(0, 40))
+            let v_u8 = std.prop.draw(mut s, std.prop.u8_any())
+            let v_u16: u16 = int.truncate(std.prop.draw(mut s, std.prop.u64_in(0, 65535)))
+            let v_u24: u32 = int.truncate(std.prop.draw(mut s, std.prop.u64_in(0, 0xFFFFFF)))
+            let v_u32: u32 = int.truncate(std.prop.draw(mut s, std.prop.u64_in(0, 0xFFFFFFFF)))
+            let v_u48: u64 = std.prop.draw(mut s, std.prop.u64_in(0, 0xFFFFFFFFFFFF))
+            let v_u64: u64 = std.prop.draw(mut s, std.prop.u64_in(0, U64_MAX))
+            let v_i16: i16 = int.narrow(std.prop.draw(mut s, std.prop.i64_in(-32768, 32767)))
+            let v_i32: i32 = int
+                .narrow(std.prop.draw(mut s, std.prop.i64_in(-2147483648, 2147483647)))
+            let v_i64: i64 = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
+            let v_f32_bits: u32 = int.truncate(std.prop.word(mut s))
+            let v_f64_bits: u64 = std.prop.word(mut s)
+            let tail_bits: u32 = int.narrow(std.prop.below(mut s, 12))
+            let tmask: u64 = if tail_bits == 0 {
+                0
+            } else {
+                (1u64 << int.widen(tail_bits)) - 1
+            }
+            let tail_val: u32 = int.truncate(std.prop.word(mut s) & tmask)
+            AlignedCase(
+                prefix_bits,
+                prefix_val,
+                payload: take payload,
+                v_u8,
+                v_u16,
+                v_u24,
+                v_u32,
+                v_u48,
+                v_u64,
+                v_i16,
+                v_i32,
+                v_i64,
+                v_f32_bits,
+                v_f64_bits,
+                tail_bits,
+                tail_val,
+            )
+        },
+        fn(_v: AlignedCase, mut out: String) {
+            string.push(mut out, "AlignedCase")
+        },
+    )
 }
 
 /// Catches wrong byte alignment padding, non-zero padding acceptance, little-endian
@@ -432,124 +483,141 @@ fn law_aligned_forms_and_byte_cursors() -> Result[(), ()] {
     // u24 / u48 overflow refusal on both Writer and ByteWriter.
     let mut w_of = writer()
     let mut bw_of = byte_writer()
-    if write_u24(mut w_of, 0x1000000u32) != Error(OutOfRange) || write_u48(mut w_of,
-        0x1000000000000u64) != Error(OutOfRange) || bw_put_u24_le(mut bw_of, 0x1000000u32) != Error(
-        OutOfRange) || bw_put_u48_le(mut bw_of, 0x1000000000000u64) != Error(OutOfRange) {
+    if write_u24(mut w_of, 0x1000000u32) != Error(OutOfRange)
+        || write_u48(mut w_of, 0x1000000000000u64) != Error(OutOfRange)
+        || bw_put_u24_le(mut bw_of, 0x1000000u32) != Error(OutOfRange)
+        || bw_put_u48_le(mut bw_of, 0x1000000000000u64) != Error(OutOfRange) {
         fail("u24/u48 failed to refuse overflow")
     }
-    check_prop(150, aligned_case_gen(), fn(c: AlignedCase) -> Result[(), String] {
-        // 1. Bit Writer/Reader with arbitrary unaligned prefix and tail.
-        let mut w = writer()
-        if write_bits(mut w, c.prefix_val, c.prefix_bits) != Ok(()) {
-            return Error(string.from("prefix write failed"))
-        }
-        write_bytes(mut w, c.payload)
-        write_u8(mut w, c.v_u8)
-        write_u16(mut w, c.v_u16)
-        if write_u24(mut w, c.v_u24) != Ok(()) {
-            return Error(string.from("write_u24 failed"))
-        }
-        write_u32(mut w, c.v_u32)
-        if write_u48(mut w, c.v_u48) != Ok(()) {
-            return Error(string.from("write_u48 failed"))
-        }
-        write_u64(mut w, c.v_u64)
-        write_i16(mut w, c.v_i16)
-        write_i32(mut w, c.v_i32)
-        write_i64(mut w, c.v_i64)
-        write_f32(mut w, float.from_bits32(c.v_f32_bits))
-        write_f64(mut w, float.from_bits64(c.v_f64_bits))
-        if write_bits(mut w, c.tail_val, c.tail_bits) != Ok(()) {
-            return Error(string.from("tail write failed"))
-        }
-        let total = bits_written(w)
-        let data = finish(take w)
-        let Ok(r0) = reader_bits(data, total) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut r = r0
-        if read_bits(mut r, c.prefix_bits) != Ok(c.prefix_val) {
-            return Error(string.from("prefix mismatch"))
-        }
-        let Ok(got_bytes) = read_bytes(mut r, list.len(c.payload)) else {
-            return Error(string.from("read_bytes failed"))
-        }
-        if !bytes_equal(got_bytes, c.payload) {
-            return Error(string.from("read_bytes content mismatch"))
-        }
-        if read_u8(mut r) != Ok(c.v_u8) || read_u16(mut r) != Ok(c.v_u16) || read_u24(mut r) != Ok(
-            c.v_u24) || read_u32(mut r) != Ok(c.v_u32) || read_u48(mut r) != Ok(c.v_u48) ||
-            read_u64(mut r) != Ok(c.v_u64) || read_i16(mut r) != Ok(c.v_i16) || read_i32(mut r) !=
-            Ok(c.v_i32) || read_i64(mut r) != Ok(c.v_i64) {
-            return Error(string.from("fixed integer round-trip mismatch"))
-        }
-        let Ok(got_f32) = read_f32(mut r) else {
-            return Error(string.from("read_f32 failed"))
-        }
-        let Ok(got_f64) = read_f64(mut r) else {
-            return Error(string.from("read_f64 failed"))
-        }
-        if float.to_bits32(got_f32) != c.v_f32_bits || float.to_bits64(got_f64) != c.v_f64_bits {
-            return Error(string.from("raw float bit pattern mismatch"))
-        }
-        if read_bits(mut r, c.tail_bits) != Ok(c.tail_val) {
-            return Error(string.from("tail bits mismatch after aligned fields"))
-        }
-        // 2. ByteWriter/ByteReader cursor parity with byte-aligned bit Writer.
-        let mut bw = byte_writer()
-        bw_put_bytes(mut bw, c.payload)
-        bw_put_u8(mut bw, c.v_u8)
-        bw_put_u16_le(mut bw, c.v_u16)
-        let _ = result.unwrap(bw_put_u24_le(mut bw, c.v_u24))
-        bw_put_u32_le(mut bw, c.v_u32)
-        let _ = result.unwrap(bw_put_u48_le(mut bw, c.v_u48))
-        bw_put_u64_le(mut bw, c.v_u64)
-        bw_put_i16_le(mut bw, c.v_i16)
-        bw_put_i32_le(mut bw, c.v_i32)
-        bw_put_i64_le(mut bw, c.v_i64)
-        bw_put_f32_le(mut bw, float.from_bits32(c.v_f32_bits))
-        bw_put_f64_le(mut bw, float.from_bits64(c.v_f64_bits))
-        let bdata = bw_finish(take bw)
-        // Aligned bit Writer must emit the exact same byte sequence as ByteWriter.
-        let mut wa = writer()
-        write_bytes(mut wa, c.payload)
-        write_u8(mut wa, c.v_u8)
-        write_u16(mut wa, c.v_u16)
-        let _ = result.unwrap(write_u24(mut wa, c.v_u24))
-        write_u32(mut wa, c.v_u32)
-        let _ = result.unwrap(write_u48(mut wa, c.v_u48))
-        write_u64(mut wa, c.v_u64)
-        write_i16(mut wa, c.v_i16)
-        write_i32(mut wa, c.v_i32)
-        write_i64(mut wa, c.v_i64)
-        write_f32(mut wa, float.from_bits32(c.v_f32_bits))
-        write_f64(mut wa, float.from_bits64(c.v_f64_bits))
-        if !bytes_equal(finish(take wa), bdata) {
-            return Error(string.from("byte-aligned Writer and ByteWriter wire bytes diverged"))
-        }
-        let mut br = byte_reader(bdata)
-        let Ok(got_b) = br_read_bytes(mut br, list.len(c.payload)) else {
-            return Error(string.from("br_read_bytes failed"))
-        }
-        if !bytes_equal(got_b, c.payload) || br_read_u8(mut br) != Ok(c.v_u8) || br_read_u16_le(
-            mut br) != Ok(c.v_u16) || br_read_u24_le(mut br) != Ok(c.v_u24) || br_read_u32_le(
-            mut br) != Ok(c.v_u32) || br_read_u48_le(mut br) != Ok(c.v_u48) || br_read_u64_le(
-            mut br) != Ok(c.v_u64) || br_read_i16_le(mut br) != Ok(c.v_i16) || br_read_i32_le(
-            mut br) != Ok(c.v_i32) || br_read_i64_le(mut br) != Ok(c.v_i64) {
-            return Error(string.from("ByteReader integer mismatch"))
-        }
-        let Ok(bf32) = br_read_f32_le(mut br) else {
-            return Error(string.from("br_read_f32_le failed"))
-        }
-        let Ok(bf64) = br_read_f64_le(mut br) else {
-            return Error(string.from("br_read_f64_le failed"))
-        }
-        if float.to_bits32(bf32) != c.v_f32_bits || float.to_bits64(bf64) != c.v_f64_bits ||
-            br_remaining(br) != 0 {
-            return Error(string.from("ByteReader float or remaining mismatch"))
-        }
-        Ok(())
-    })
+    check_prop(
+        150,
+        aligned_case_gen(),
+        fn(c: AlignedCase) -> Result[(), String] {
+            // 1. Bit Writer/Reader with arbitrary unaligned prefix and tail.
+            let mut w = writer()
+            if write_bits(mut w, c.prefix_val, c.prefix_bits) != Ok(()) {
+                return Error(string.from("prefix write failed"))
+            }
+            write_bytes(mut w, c.payload)
+            write_u8(mut w, c.v_u8)
+            write_u16(mut w, c.v_u16)
+            if write_u24(mut w, c.v_u24) != Ok(()) {
+                return Error(string.from("write_u24 failed"))
+            }
+            write_u32(mut w, c.v_u32)
+            if write_u48(mut w, c.v_u48) != Ok(()) {
+                return Error(string.from("write_u48 failed"))
+            }
+            write_u64(mut w, c.v_u64)
+            write_i16(mut w, c.v_i16)
+            write_i32(mut w, c.v_i32)
+            write_i64(mut w, c.v_i64)
+            write_f32(mut w, float.from_bits32(c.v_f32_bits))
+            write_f64(mut w, float.from_bits64(c.v_f64_bits))
+            if write_bits(mut w, c.tail_val, c.tail_bits) != Ok(()) {
+                return Error(string.from("tail write failed"))
+            }
+            let total = bits_written(w)
+            let data = finish(take w)
+            let Ok(r0) = reader_bits(data, total) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut r = r0
+            if read_bits(mut r, c.prefix_bits) != Ok(c.prefix_val) {
+                return Error(string.from("prefix mismatch"))
+            }
+            let Ok(got_bytes) = read_bytes(mut r, list.len(c.payload)) else {
+                return Error(string.from("read_bytes failed"))
+            }
+            if !bytes_equal(got_bytes, c.payload) {
+                return Error(string.from("read_bytes content mismatch"))
+            }
+            if read_u8(mut r) != Ok(c.v_u8)
+                || read_u16(mut r) != Ok(c.v_u16)
+                || read_u24(mut r) != Ok(c.v_u24)
+                || read_u32(mut r) != Ok(c.v_u32)
+                || read_u48(mut r) != Ok(c.v_u48)
+                || read_u64(mut r) != Ok(c.v_u64)
+                || read_i16(mut r) != Ok(c.v_i16)
+                || read_i32(mut r) != Ok(c.v_i32)
+                || read_i64(mut r) != Ok(c.v_i64) {
+                return Error(string.from("fixed integer round-trip mismatch"))
+            }
+            let Ok(got_f32) = read_f32(mut r) else {
+                return Error(string.from("read_f32 failed"))
+            }
+            let Ok(got_f64) = read_f64(mut r) else {
+                return Error(string.from("read_f64 failed"))
+            }
+            if float.to_bits32(got_f32) != c.v_f32_bits
+                || float.to_bits64(got_f64) != c.v_f64_bits {
+                return Error(string.from("raw float bit pattern mismatch"))
+            }
+            if read_bits(mut r, c.tail_bits) != Ok(c.tail_val) {
+                return Error(string.from("tail bits mismatch after aligned fields"))
+            }
+            // 2. ByteWriter/ByteReader cursor parity with byte-aligned bit Writer.
+            let mut bw = byte_writer()
+            bw_put_bytes(mut bw, c.payload)
+            bw_put_u8(mut bw, c.v_u8)
+            bw_put_u16_le(mut bw, c.v_u16)
+            let _ = result.unwrap(bw_put_u24_le(mut bw, c.v_u24))
+            bw_put_u32_le(mut bw, c.v_u32)
+            let _ = result.unwrap(bw_put_u48_le(mut bw, c.v_u48))
+            bw_put_u64_le(mut bw, c.v_u64)
+            bw_put_i16_le(mut bw, c.v_i16)
+            bw_put_i32_le(mut bw, c.v_i32)
+            bw_put_i64_le(mut bw, c.v_i64)
+            bw_put_f32_le(mut bw, float.from_bits32(c.v_f32_bits))
+            bw_put_f64_le(mut bw, float.from_bits64(c.v_f64_bits))
+            let bdata = bw_finish(take bw)
+            // Aligned bit Writer must emit the exact same byte sequence as ByteWriter.
+            let mut wa = writer()
+            write_bytes(mut wa, c.payload)
+            write_u8(mut wa, c.v_u8)
+            write_u16(mut wa, c.v_u16)
+            let _ = result.unwrap(write_u24(mut wa, c.v_u24))
+            write_u32(mut wa, c.v_u32)
+            let _ = result.unwrap(write_u48(mut wa, c.v_u48))
+            write_u64(mut wa, c.v_u64)
+            write_i16(mut wa, c.v_i16)
+            write_i32(mut wa, c.v_i32)
+            write_i64(mut wa, c.v_i64)
+            write_f32(mut wa, float.from_bits32(c.v_f32_bits))
+            write_f64(mut wa, float.from_bits64(c.v_f64_bits))
+            if !bytes_equal(finish(take wa), bdata) {
+                return Error(string.from("byte-aligned Writer and ByteWriter wire bytes diverged"))
+            }
+            let mut br = byte_reader(bdata)
+            let Ok(got_b) = br_read_bytes(mut br, list.len(c.payload)) else {
+                return Error(string.from("br_read_bytes failed"))
+            }
+            if !bytes_equal(got_b, c.payload)
+                || br_read_u8(mut br) != Ok(c.v_u8)
+                || br_read_u16_le(mut br) != Ok(c.v_u16)
+                || br_read_u24_le(mut br) != Ok(c.v_u24)
+                || br_read_u32_le(mut br) != Ok(c.v_u32)
+                || br_read_u48_le(mut br) != Ok(c.v_u48)
+                || br_read_u64_le(mut br) != Ok(c.v_u64)
+                || br_read_i16_le(mut br) != Ok(c.v_i16)
+                || br_read_i32_le(mut br) != Ok(c.v_i32)
+                || br_read_i64_le(mut br) != Ok(c.v_i64) {
+                return Error(string.from("ByteReader integer mismatch"))
+            }
+            let Ok(bf32) = br_read_f32_le(mut br) else {
+                return Error(string.from("br_read_f32_le failed"))
+            }
+            let Ok(bf64) = br_read_f64_le(mut br) else {
+                return Error(string.from("br_read_f64_le failed"))
+            }
+            if float.to_bits32(bf32) != c.v_f32_bits
+                || float.to_bits64(bf64) != c.v_f64_bits
+                || br_remaining(br) != 0 {
+                return Error(string.from("ByteReader float or remaining mismatch"))
+            }
+            Ok(())
+        },
+    )
 }
 
 // --- Law 4: DWARF 5 §7.6 LEB128 and zig-zag varints ---
@@ -560,35 +628,38 @@ type VarintCase {
 }
 
 fn varint_case_gen() -> std.prop.Gen[VarintCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> VarintCase {
-        let prefix_bits: u32 = int.narrow(std.prop.below(mut s, 8))
-        let u = match std.prop.below(mut s, 8) {
-            0 => 0u64,
-            1 => 127u64,
-            2 => 128u64,
-            3 => 16383u64,
-            4 => 16384u64,
-            5 => 624485u64,
-            6 => U64_MAX,
-            _ => std.prop.word(mut s),
-        }
-        let sv = match std.prop.below(mut s, 10) {
-            0 => 0i64,
-            1 => -1i64,
-            2 => 63i64,
-            3 => -64i64,
-            4 => 64i64,
-            5 => -65i64,
-            6 => 127i64,
-            7 => -128i64,
-            8 => I64_MIN,
-            9 => I64_MAX,
-            _ => std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX)),
-        }
-        VarintCase(prefix_bits, u, s: sv)
-    }, fn(_v: VarintCase, mut out: String) {
-        string.push(mut out, "VarintCase")
-    })
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> VarintCase {
+            let prefix_bits: u32 = int.narrow(std.prop.below(mut s, 8))
+            let u = match std.prop.below(mut s, 8) {
+                0 => 0u64,
+                1 => 127u64,
+                2 => 128u64,
+                3 => 16383u64,
+                4 => 16384u64,
+                5 => 624485u64,
+                6 => U64_MAX,
+                _ => std.prop.word(mut s),
+            }
+            let sv = match std.prop.below(mut s, 10) {
+                0 => 0i64,
+                1 => -1i64,
+                2 => 63i64,
+                3 => -64i64,
+                4 => 64i64,
+                5 => -65i64,
+                6 => 127i64,
+                7 => -128i64,
+                8 => I64_MIN,
+                9 => I64_MAX,
+                _ => std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX)),
+            }
+            VarintCase(prefix_bits, u, s: sv)
+        },
+        fn(_v: VarintCase, mut out: String) {
+            string.push(mut out, "VarintCase")
+        },
+    )
 }
 
 fn check_sleb_vector(val: i64, expected: Bytes) -> bool {
@@ -640,9 +711,14 @@ fn law_varint_dwarf5_and_zigzag() -> Result[(), ()] {
     list.push(mut em123456, 0xC0u8)
     list.push(mut em123456, 0xBBu8)
     list.push(mut em123456, 0x78u8)
-    if !check_sleb_vector(2, e2) || !check_sleb_vector(-2, em2) || !check_sleb_vector(127, e127) ||
-        !check_sleb_vector(-127, em127) || !check_sleb_vector(128, e128) || !check_sleb_vector(-128,
-        em128) || !check_sleb_vector(-129, em129) || !check_sleb_vector(-123456, em123456) {
+    if !check_sleb_vector(2, e2)
+        || !check_sleb_vector(-2, em2)
+        || !check_sleb_vector(127, e127)
+        || !check_sleb_vector(-127, em127)
+        || !check_sleb_vector(128, e128)
+        || !check_sleb_vector(-128, em128)
+        || !check_sleb_vector(-129, em129)
+        || !check_sleb_vector(-123456, em123456) {
         fail("SLEB128 does not match DWARF 5 §7.6 vectors")
     }
     // 10th-byte overflow refusal: 9 continuation bytes + 0x02 (bit 64 set).
@@ -655,51 +731,67 @@ fn law_varint_dwarf5_and_zigzag() -> Result[(), ()] {
     let mut r_ov2 = reader(ovf)
     let mut br_ov1 = byte_reader(ovf)
     let mut br_ov2 = byte_reader(ovf)
-    if read_uleb128(mut r_ov1) != Error(Overflow) || read_sleb128(mut r_ov2) != Error(Overflow) ||
-        br_read_uleb128(mut br_ov1) != Error(Overflow) || br_read_sleb128(mut br_ov2) != Error(
-        Overflow) {
+    if read_uleb128(mut r_ov1) != Error(Overflow)
+        || read_sleb128(mut r_ov2) != Error(Overflow)
+        || br_read_uleb128(mut br_ov1) != Error(Overflow)
+        || br_read_sleb128(mut br_ov2) != Error(Overflow) {
         fail("LEB128 decoder failed to refuse 10th-byte 64-bit overflow")
     }
-    check_prop(250, varint_case_gen(), fn(c: VarintCase) -> Result[(), String] {
-        // Zig-zag bijection.
-        if zigzag_decode(zigzag_encode(c.s)) != c.s {
-            return Error(string.from("zigzag_decode(zigzag_encode(s)) != s"))
-        }
-        // Bit-stream round trip at arbitrary alignment.
-        let mut w = writer()
-        let _ = result.unwrap(write_bits(mut w, 0, c.prefix_bits))
-        write_uleb128(mut w, c.u)
-        write_sleb128(mut w, c.s)
-        write_zigzag(mut w, c.s)
-        let total = bits_written(w)
-        let pbits: u64 = int.widen(c.prefix_bits)
-        let expected_total = pbits + (result.unwrap(uleb128_len(c.u, DWARF_ULEB128)) + sleb128_len(
-            c.s) + result.unwrap(uleb128_len(zigzag_encode(c.s), DWARF_ULEB128))) * 8
-        if total != expected_total {
-            return Error(string.from("varint bit length disagrees with uleb128_len/sleb128_len"))
-        }
-        let data = finish(take w)
-        let Ok(r0) = reader_bits(data, total) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut r = r0
-        if read_bits(mut r, c.prefix_bits) != Ok(0) || read_uleb128(mut r) != Ok(c.u) ||
-            read_sleb128(mut r) != Ok(c.s) || read_zigzag(mut r) != Ok(c.s) {
-            return Error(string.from("bit-stream varint round-trip mismatch"))
-        }
-        // ByteWriter / ByteReader round trip.
-        let mut bw = byte_writer()
-        bw_put_uleb128(mut bw, c.u)
-        bw_put_sleb128(mut bw, c.s)
-        bw_put_zigzag(mut bw, c.s)
-        let bdata = bw_finish(take bw)
-        let mut br = byte_reader(bdata)
-        if br_read_uleb128(mut br) != Ok(c.u) || br_read_sleb128(mut br) != Ok(c.s) ||
-            br_read_zigzag(mut br) != Ok(c.s) || br_remaining(br) != 0 {
-            return Error(string.from("byte-cursor varint round-trip mismatch"))
-        }
-        Ok(())
-    })
+    check_prop(
+        250,
+        varint_case_gen(),
+        fn(c: VarintCase) -> Result[(), String] {
+            // Zig-zag bijection.
+            if zigzag_decode(zigzag_encode(c.s)) != c.s {
+                return Error(string.from("zigzag_decode(zigzag_encode(s)) != s"))
+            }
+            // Bit-stream round trip at arbitrary alignment.
+            let mut w = writer()
+            let _ = result.unwrap(write_bits(mut w, 0, c.prefix_bits))
+            write_uleb128(mut w, c.u)
+            write_sleb128(mut w, c.s)
+            write_zigzag(mut w, c.s)
+            let total = bits_written(w)
+            let pbits: u64 = int.widen(c.prefix_bits)
+            let expected_total = pbits
+                + (
+                    result.unwrap(uleb128_len(c.u, DWARF_ULEB128))
+                        + sleb128_len(c.s)
+                        + result.unwrap(uleb128_len(zigzag_encode(c.s), DWARF_ULEB128))
+                )
+                    * 8
+            if total != expected_total {
+                return Error(string.from(
+                    "varint bit length disagrees with uleb128_len/sleb128_len",
+                ))
+            }
+            let data = finish(take w)
+            let Ok(r0) = reader_bits(data, total) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut r = r0
+            if read_bits(mut r, c.prefix_bits) != Ok(0)
+                || read_uleb128(mut r) != Ok(c.u)
+                || read_sleb128(mut r) != Ok(c.s)
+                || read_zigzag(mut r) != Ok(c.s) {
+                return Error(string.from("bit-stream varint round-trip mismatch"))
+            }
+            // ByteWriter / ByteReader round trip.
+            let mut bw = byte_writer()
+            bw_put_uleb128(mut bw, c.u)
+            bw_put_sleb128(mut bw, c.s)
+            bw_put_zigzag(mut bw, c.s)
+            let bdata = bw_finish(take bw)
+            let mut br = byte_reader(bdata)
+            if br_read_uleb128(mut br) != Ok(c.u)
+                || br_read_sleb128(mut br) != Ok(c.s)
+                || br_read_zigzag(mut br) != Ok(c.s)
+                || br_remaining(br) != 0 {
+                return Error(string.from("byte-cursor varint round-trip mismatch"))
+            }
+            Ok(())
+        },
+    )
 }
 
 // --- Law 5: Quantized floats error <= res / 2 and refusals ---
@@ -711,63 +803,67 @@ type QuantCase {
 }
 
 fn quant_case_gen() -> std.prop.Gen[QuantCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> QuantCase {
-        let mode = std.prop.below(mut s, 5)
-        let (min, max, res): (f32, f32, f32) = if mode == 0 {
-            // Classic adversarial f32 ULP case: [0, 10] at res 0.1 near 9.95.
-            ((0.0 : f32), (10.0 : f32), (0.1 : f32))
-        } else if mode == 1 {
-            let v: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-1000, 1000)))
-            (v, v, (0.01 : f32))
-        } else {
-            let lo_i = std.prop.draw(mut s, std.prop.i64_in(-5000, 5000))
-            let span_i = 1 + std.prop.below(mut s, 10000)
-            let lo_f: f32 = float.from_int(lo_i)
-            let span_f: f32 = float.from_int(span_i)
-            let lo: f32 = lo_f * (0.25 : f32)
-            let hi: f32 = lo + span_f * (0.25 : f32)
-            let res_choice = std.prop.below(mut s, 6)
-            let r: f32 = match res_choice {
-                0 => (0.001 : f32),
-                1 => (0.01 : f32),
-                2 => (0.1 : f32),
-                3 => (0.125 : f32),
-                4 => (1.0 : f32),
-                _ => (5.0 : f32),
-            }
-            (lo, hi, r)
-        }
-        let value: f32 = match std.prop.below(mut s, 5) {
-            0 => min,
-            1 => max,
-            2 => if float.le(min, (0.0 : f32)) && float.le((0.0 : f32), max) {
-                (0.0 : f32)
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> QuantCase {
+            let mode = std.prop.below(mut s, 5)
+            let (min, max, res): (f32, f32, f32) = if mode == 0 {
+                // Classic adversarial f32 ULP case: [0, 10] at res 0.1 near 9.95.
+                ((0.0 : f32), (10.0 : f32), (0.1 : f32))
+            } else if mode == 1 {
+                let v: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-1000, 1000)))
+                (v, v, (0.01 : f32))
             } else {
-                min
-            },
-            3 => if mode == 0 {
-                (9.95 : f32)
-            } else {
-                float.narrow((float.widen(min) + float.widen(max)) * 0.5)
-            },
-            _ => {
-                let frac_num: f64 = float.from_int(std.prop.below(mut s, 1000001))
-                let frac = frac_num / 1000000.0
-                let v = float.narrow(
-                    float.widen(min) + frac * (float.widen(max) - float.widen(min)))
-                if float.lt(v, min) {
-                    min
-                } else if float.gt(v, max) {
-                    max
-                } else {
-                    v
+                let lo_i = std.prop.draw(mut s, std.prop.i64_in(-5000, 5000))
+                let span_i = 1 + std.prop.below(mut s, 10000)
+                let lo_f: f32 = float.from_int(lo_i)
+                let span_f: f32 = float.from_int(span_i)
+                let lo: f32 = lo_f * (0.25 : f32)
+                let hi: f32 = lo + span_f * (0.25 : f32)
+                let res_choice = std.prop.below(mut s, 6)
+                let r: f32 = match res_choice {
+                    0 => (0.001 : f32),
+                    1 => (0.01 : f32),
+                    2 => (0.1 : f32),
+                    3 => (0.125 : f32),
+                    4 => (1.0 : f32),
+                    _ => (5.0 : f32),
                 }
-            },
-        }
-        QuantCase(min, max, res, value)
-    }, fn(_v: QuantCase, mut out: String) {
-        string.push(mut out, "QuantCase")
-    })
+                (lo, hi, r)
+            }
+            let value: f32 = match std.prop.below(mut s, 5) {
+                0 => min,
+                1 => max,
+                2 => if float.le(min, (0.0 : f32)) && float.le((0.0 : f32), max) {
+                    (0.0 : f32)
+                } else {
+                    min
+                },
+                3 => if mode == 0 {
+                    (9.95 : f32)
+                } else {
+                    float.narrow((float.widen(min) + float.widen(max)) * 0.5)
+                },
+                _ => {
+                    let frac_num: f64 = float.from_int(std.prop.below(mut s, 1000001))
+                    let frac = frac_num / 1000000.0
+                    let v = float.narrow(
+                        float.widen(min) + frac * (float.widen(max) - float.widen(min)),
+                    )
+                    if float.lt(v, min) {
+                        min
+                    } else if float.gt(v, max) {
+                        max
+                    } else {
+                        v
+                    }
+                },
+            }
+            QuantCase(min, max, res, value)
+        },
+        fn(_v: QuantCase, mut out: String) {
+            string.push(mut out, "QuantCase")
+        },
+    )
 }
 
 /// Catches quantized float round-trip error exceeding res / 2, endpoint drift,
@@ -778,56 +874,65 @@ fn law_quantized_float_error_and_refusals() -> Result[(), ()] {
     let inf32 = float.from_bits32(0x7F800000u32)
     let ninf32 = float.from_bits32(0xFF800000u32)
     let mut we = writer()
-    if write_float(mut we, nan32, (0.0 : f32), (10.0 : f32), (0.1 : f32)) != Error(NonFinite) ||
-        write_float(mut we, inf32, (0.0 : f32), (10.0 : f32), (0.1 : f32)) != Error(NonFinite) ||
-        write_float(mut we, ninf32, (0.0 : f32), (10.0 : f32), (0.1 : f32)) != Error(NonFinite) ||
-        write_float(mut we, (-0.01 : f32), (0.0 : f32), (10.0 : f32), (0.1 : f32)) != Error(
-        OutOfRange) || write_float(mut we, (10.01 : f32), (0.0 : f32), (10.0 : f32), (0.1 : f32)) !=
-        Error(OutOfRange) || write_float(mut we, (5.0 : f32), (10.0 : f32), (0.0 : f32),
-        (0.1 : f32)) != Error(InvalidRange) || write_float(mut we, (5.0 : f32), (0.0 : f32),
-        (10.0 : f32), (0.0 : f32)) != Error(InvalidResolution) || write_float(mut we, (5.0 : f32),
-        (0.0 : f32), (10.0 : f32), (-1.0 : f32)) != Error(InvalidResolution) || write_float(mut we,
-        (5.0 : f32), (0.0 : f32), (10.0 : f32), nan32) != Error(InvalidResolution) || bits_written(
-        we) != 0 {
+    if write_float(mut we, nan32, (0.0 : f32), (10.0 : f32), (0.1 : f32)) != Error(NonFinite)
+        || write_float(mut we, inf32, (0.0 : f32), (10.0 : f32), (0.1 : f32)) != Error(NonFinite)
+        || write_float(mut we, ninf32, (0.0 : f32), (10.0 : f32), (0.1 : f32)) != Error(NonFinite)
+        || write_float(mut we, (-0.01 : f32), (0.0 : f32), (10.0 : f32), (0.1 : f32))
+            != Error(OutOfRange)
+        || write_float(mut we, (10.01 : f32), (0.0 : f32), (10.0 : f32), (0.1 : f32))
+            != Error(OutOfRange)
+        || write_float(mut we, (5.0 : f32), (10.0 : f32), (0.0 : f32), (0.1 : f32))
+            != Error(InvalidRange)
+        || write_float(mut we, (5.0 : f32), (0.0 : f32), (10.0 : f32), (0.0 : f32))
+            != Error(InvalidResolution)
+        || write_float(mut we, (5.0 : f32), (0.0 : f32), (10.0 : f32), (-1.0 : f32))
+            != Error(InvalidResolution)
+        || write_float(mut we, (5.0 : f32), (0.0 : f32), (10.0 : f32), nan32)
+            != Error(InvalidResolution)
+        || bits_written(we) != 0 {
         fail("write_float failed to refuse NaN, Inf, out-of-range, or invalid spec cleanly")
     }
-    check_prop(300, quant_case_gen(), fn(c: QuantCase) -> Result[(), String] {
-        let Ok(spec) = float_spec(c.min, c.max, c.res) else {
-            return Error(string.from("float_spec rejected valid spec"))
-        }
-        let mut w = writer()
-        if write_float_spec(mut w, c.value, spec) != Ok(()) {
-            return Error(string.from("write_float_spec failed"))
-        }
-        let w_bits = bits_written(w)
-        if w_bits != int.widen(float_spec_bits(spec)) {
-            return Error(string.from("write_float_spec wrote wrong bit count"))
-        }
-        let data = finish(take w)
-        let Ok(r0) = reader_bits(data, w_bits) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut r = r0
-        let Ok(decoded) = read_float_spec(mut r, spec) else {
-            return Error(string.from("read_float_spec failed"))
-        }
-        if !is_finite_f32(decoded) || float.lt(decoded, c.min) || float.gt(decoded, c.max) {
-            return Error(string.from("decoded quantized float out of bounds"))
-        }
-        let err = float.abs(float.widen(decoded) - float.widen(c.value))
-        let half_res = float.widen(c.res) * 0.5
-        if float.gt(err, half_res) {
-            return Error(string.from("quantized float round-trip error exceeded res / 2"))
-        }
-        // Exact endpoint check.
-        if float.eq(c.value, c.min) && !float.eq(decoded, c.min) {
-            return Error(string.from("quantized float drifted at min endpoint"))
-        }
-        if float.eq(c.value, c.max) && !float.eq(decoded, c.max) {
-            return Error(string.from("quantized float drifted at max endpoint"))
-        }
-        Ok(())
-    })
+    check_prop(
+        300,
+        quant_case_gen(),
+        fn(c: QuantCase) -> Result[(), String] {
+            let Ok(spec) = float_spec(c.min, c.max, c.res) else {
+                return Error(string.from("float_spec rejected valid spec"))
+            }
+            let mut w = writer()
+            if write_float_spec(mut w, c.value, spec) != Ok(()) {
+                return Error(string.from("write_float_spec failed"))
+            }
+            let w_bits = bits_written(w)
+            if w_bits != int.widen(float_spec_bits(spec)) {
+                return Error(string.from("write_float_spec wrote wrong bit count"))
+            }
+            let data = finish(take w)
+            let Ok(r0) = reader_bits(data, w_bits) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut r = r0
+            let Ok(decoded) = read_float_spec(mut r, spec) else {
+                return Error(string.from("read_float_spec failed"))
+            }
+            if !is_finite_f32(decoded) || float.lt(decoded, c.min) || float.gt(decoded, c.max) {
+                return Error(string.from("decoded quantized float out of bounds"))
+            }
+            let err = float.abs(float.widen(decoded) - float.widen(c.value))
+            let half_res = float.widen(c.res) * 0.5
+            if float.gt(err, half_res) {
+                return Error(string.from("quantized float round-trip error exceeded res / 2"))
+            }
+            // Exact endpoint check.
+            if float.eq(c.value, c.min) && !float.eq(decoded, c.min) {
+                return Error(string.from("quantized float drifted at min endpoint"))
+            }
+            if float.eq(c.value, c.max) && !float.eq(decoded, c.max) {
+                return Error(string.from("quantized float drifted at max endpoint"))
+            }
+            Ok(())
+        },
+    )
 }
 
 // --- Law 6: Smallest-three quaternions ---
@@ -837,64 +942,69 @@ type QuatCase {
 }
 
 fn quat_case_gen() -> std.prop.Gen[QuatCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> QuatCase {
-        let bits: u32 = int.narrow(4 + std.prop.below(mut s, 13))
-        let mode = std.prop.below(mut s, 6)
-        let q = if mode == 0 {
-            // Equal-magnitude corner (+/-0.5, +/-0.5, +/-0.5, +/-0.5).
-            let sx: f32 = if std.prop.below(mut s, 2) == 0 {
-                (0.5 : f32)
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> QuatCase {
+            let bits: u32 = int.narrow(4 + std.prop.below(mut s, 13))
+            let mode = std.prop.below(mut s, 6)
+            let q = if mode == 0 {
+                // Equal-magnitude corner (+/-0.5, +/-0.5, +/-0.5, +/-0.5).
+                let sx: f32 = if std.prop.below(mut s, 2) == 0 {
+                    (0.5 : f32)
+                } else {
+                    (-0.5 : f32)
+                }
+                let sy: f32 = if std.prop.below(mut s, 2) == 0 {
+                    (0.5 : f32)
+                } else {
+                    (-0.5 : f32)
+                }
+                let sz: f32 = if std.prop.below(mut s, 2) == 0 {
+                    (0.5 : f32)
+                } else {
+                    (-0.5 : f32)
+                }
+                let sw: f32 = if std.prop.below(mut s, 2) == 0 {
+                    (0.5 : f32)
+                } else {
+                    (-0.5 : f32)
+                }
+                quat(sx, sy, sz, sw)
+            } else if mode == 1 {
+                // Cardinal axis (+/-1 on one component).
+                let sign: f32 = if std.prop.below(mut s, 2) == 0 {
+                    (1.0 : f32)
+                } else {
+                    (-1.0 : f32)
+                }
+                match std.prop.below(mut s, 4) {
+                    0 => quat(sign, (0.0 : f32), (0.0 : f32), (0.0 : f32)),
+                    1 => quat((0.0 : f32), sign, (0.0 : f32), (0.0 : f32)),
+                    2 => quat((0.0 : f32), (0.0 : f32), sign, (0.0 : f32)),
+                    _ => quat((0.0 : f32), (0.0 : f32), (0.0 : f32), sign),
+                }
+            } else if mode == 2 {
+                // Near the worst-case rounding point around 0.500435 where naive nearest fails.
+                quat((0.500435 : f32), (0.500435 : f32), (0.500435 : f32), (-0.49869 : f32))
             } else {
-                (-0.5 : f32)
+                let x: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-10000, 10000)))
+                let y: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-10000, 10000)))
+                let z: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-10000, 10000)))
+                let w: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-10000, 10000)))
+                if float.eq(x, (0.0 : f32))
+                    && float.eq(y, (0.0 : f32))
+                    && float.eq(z, (0.0 : f32))
+                    && float.eq(w, (0.0 : f32)) {
+                    quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32))
+                } else {
+                    quat(x, y, z, w)
+                }
             }
-            let sy: f32 = if std.prop.below(mut s, 2) == 0 {
-                (0.5 : f32)
-            } else {
-                (-0.5 : f32)
-            }
-            let sz: f32 = if std.prop.below(mut s, 2) == 0 {
-                (0.5 : f32)
-            } else {
-                (-0.5 : f32)
-            }
-            let sw: f32 = if std.prop.below(mut s, 2) == 0 {
-                (0.5 : f32)
-            } else {
-                (-0.5 : f32)
-            }
-            quat(sx, sy, sz, sw)
-        } else if mode == 1 {
-            // Cardinal axis (+/-1 on one component).
-            let sign: f32 = if std.prop.below(mut s, 2) == 0 {
-                (1.0 : f32)
-            } else {
-                (-1.0 : f32)
-            }
-            match std.prop.below(mut s, 4) {
-                0 => quat(sign, (0.0 : f32), (0.0 : f32), (0.0 : f32)),
-                1 => quat((0.0 : f32), sign, (0.0 : f32), (0.0 : f32)),
-                2 => quat((0.0 : f32), (0.0 : f32), sign, (0.0 : f32)),
-                _ => quat((0.0 : f32), (0.0 : f32), (0.0 : f32), sign),
-            }
-        } else if mode == 2 {
-            // Near the worst-case rounding point around 0.500435 where naive nearest fails.
-            quat((0.500435 : f32), (0.500435 : f32), (0.500435 : f32), (-0.49869 : f32))
-        } else {
-            let x: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-10000, 10000)))
-            let y: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-10000, 10000)))
-            let z: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-10000, 10000)))
-            let w: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-10000, 10000)))
-            if float.eq(x, (0.0 : f32)) && float.eq(y, (0.0 : f32)) && float.eq(z, (0.0 : f32)) &&
-                float.eq(w, (0.0 : f32)) {
-                quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32))
-            } else {
-                quat(x, y, z, w)
-            }
-        }
-        QuatCase(q, bits)
-    }, fn(_v: QuatCase, mut out: String) {
-        string.push(mut out, "QuatCase")
-    })
+            QuatCase(q, bits)
+        },
+        fn(_v: QuatCase, mut out: String) {
+            string.push(mut out, "QuatCase")
+        },
+    )
 }
 
 /// Catches quaternion dropped-index permutation errors, wrong sign restoration,
@@ -904,12 +1014,14 @@ fn quat_case_gen() -> std.prop.Gen[QuatCase] {
 fn law_quaternion_smallest_three_bounds() -> Result[(), ()] {
     let nan32 = float.from_bits32(0x7FC00000u32)
     let mut we = writer()
-    if write_quat(mut we, quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (0.0 : f32)), 10) != Error(
-        ZeroQuaternion) || write_quat(mut we, quat(nan32, (0.0 : f32), (0.0 : f32), (1.0 : f32)),
-        10) != Error(NonFinite) || write_quat(mut we,
-        quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)), 3) != Error(InvalidBitCount) ||
-        write_quat(mut we, quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)), 25) != Error(
-        InvalidBitCount) {
+    if write_quat(mut we, quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (0.0 : f32)), 10)
+        != Error(ZeroQuaternion)
+        || write_quat(mut we, quat(nan32, (0.0 : f32), (0.0 : f32), (1.0 : f32)), 10)
+            != Error(NonFinite)
+        || write_quat(mut we, quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)), 3)
+            != Error(InvalidBitCount)
+        || write_quat(mut we, quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)), 25)
+            != Error(InvalidBitCount) {
         fail("write_quat failed to refuse zero, NaN, or invalid bit count")
     }
     // Corrupt wire quaternion where all 3 kept components are max (+1/sqrt(2) -> sum_sq = 1.5 > 1.0).
@@ -924,62 +1036,69 @@ fn law_quaternion_smallest_three_bounds() -> Result[(), ()] {
         Error(OutOfRange) => (),
         _ => fail("read_quat failed to refuse corrupt sum_sq > 1.0 payload"),
     }
-    check_prop(300, quat_case_gen(), fn(c: QuatCase) -> Result[(), String] {
-        let Ok(step_f32) = quat_step(c.bits) else {
-            return Error(string.from("quat_step failed"))
-        }
-        let Ok(want_bits) = quat_total_bits(c.bits) else {
-            return Error(string.from("quat_total_bits failed"))
-        }
-        let mut w = writer()
-        if write_quat(mut w, c.q, c.bits) != Ok(()) {
-            return Error(string.from("write_quat failed"))
-        }
-        if bits_written(w) != int.widen(want_bits) {
-            return Error(string.from("write_quat wrote wrong bit count"))
-        }
-        let data = finish(take w)
-        let Ok(r0) = reader_bits(data, int.widen(want_bits)) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut r = r0
-        let Ok(dec) = read_quat(mut r, c.bits) else {
-            return Error(string.from("read_quat failed"))
-        }
-        // Normalize input q in f64 and align sign to dec (q and -q are the same rotation).
-        let qx = float.widen(c.q.x)
-        let qy = float.widen(c.q.y)
-        let qz = float.widen(c.q.z)
-        let qw = float.widen(c.q.w)
-        let inv = 1.0 / float.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
-        let nx = qx * inv
-        let ny = qy * inv
-        let nz = qz * inv
-        let nw = qw * inv
-        let dx = float.widen(dec.x)
-        let dy = float.widen(dec.y)
-        let dz = float.widen(dec.z)
-        let dw = float.widen(dec.w)
-        let dot = nx * dx + ny * dy + nz * dz + nw * dw
-        let sign: f64 = if float.lt(dot, 0.0) {
-            -1.0
-        } else {
-            1.0
-        }
-        let step = float.widen(step_f32)
-        let ex = float.abs(dx - nx * sign)
-        let ey = float.abs(dy - ny * sign)
-        let ez = float.abs(dz - nz * sign)
-        let ew = float.abs(dw - nw * sign)
-        if float.gt(ex, step) || float.gt(ey, step) || float.gt(ez, step) || float.gt(ew, step) {
-            return Error(string.from("smallest-three per-component error exceeded step"))
-        }
-        let norm = float.sqrt(dx * dx + dy * dy + dz * dz + dw * dw)
-        if float.gt(float.abs(norm - 1.0), step) {
-            return Error(string.from("decoded quaternion is not unit length within step"))
-        }
-        Ok(())
-    })
+    check_prop(
+        300,
+        quat_case_gen(),
+        fn(c: QuatCase) -> Result[(), String] {
+            let Ok(step_f32) = quat_step(c.bits) else {
+                return Error(string.from("quat_step failed"))
+            }
+            let Ok(want_bits) = quat_total_bits(c.bits) else {
+                return Error(string.from("quat_total_bits failed"))
+            }
+            let mut w = writer()
+            if write_quat(mut w, c.q, c.bits) != Ok(()) {
+                return Error(string.from("write_quat failed"))
+            }
+            if bits_written(w) != int.widen(want_bits) {
+                return Error(string.from("write_quat wrote wrong bit count"))
+            }
+            let data = finish(take w)
+            let Ok(r0) = reader_bits(data, int.widen(want_bits)) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut r = r0
+            let Ok(dec) = read_quat(mut r, c.bits) else {
+                return Error(string.from("read_quat failed"))
+            }
+            // Normalize input q in f64 and align sign to dec (q and -q are the same rotation).
+            let qx = float.widen(c.q.x)
+            let qy = float.widen(c.q.y)
+            let qz = float.widen(c.q.z)
+            let qw = float.widen(c.q.w)
+            let inv = 1.0 / float.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+            let nx = qx * inv
+            let ny = qy * inv
+            let nz = qz * inv
+            let nw = qw * inv
+            let dx = float.widen(dec.x)
+            let dy = float.widen(dec.y)
+            let dz = float.widen(dec.z)
+            let dw = float.widen(dec.w)
+            let dot = nx * dx + ny * dy + nz * dz + nw * dw
+            let sign: f64 = if float.lt(dot, 0.0) {
+                -1.0
+            } else {
+                1.0
+            }
+            let step = float.widen(step_f32)
+            let ex = float.abs(dx - nx * sign)
+            let ey = float.abs(dy - ny * sign)
+            let ez = float.abs(dz - nz * sign)
+            let ew = float.abs(dw - nw * sign)
+            if float.gt(ex, step)
+                || float.gt(ey, step)
+                || float.gt(ez, step)
+                || float.gt(ew, step) {
+                return Error(string.from("smallest-three per-component error exceeded step"))
+            }
+            let norm = float.sqrt(dx * dx + dy * dy + dz * dz + dw * dw)
+            if float.gt(float.abs(norm - 1.0), step) {
+                return Error(string.from("decoded quaternion is not unit length within step"))
+            }
+            Ok(())
+        },
+    )
 }
 
 // --- Law 7: Baseline deltas ---
@@ -992,48 +1111,51 @@ type DeltaCase {
 }
 
 fn delta_case_gen() -> std.prop.Gen[DeltaCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> DeltaCase {
-        let mode = std.prop.below(mut s, 5)
-        let (min, max): (i64, i64) = if mode == 0 {
-            (I64_MIN, I64_MAX)
-        } else if mode == 1 {
-            (-100000, 100000)
-        } else if mode == 2 {
-            (0, 65535)
-        } else {
-            let a = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
-            let b = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
-            if a <= b {
-                (a, b)
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> DeltaCase {
+            let mode = std.prop.below(mut s, 5)
+            let (min, max): (i64, i64) = if mode == 0 {
+                (I64_MIN, I64_MAX)
+            } else if mode == 1 {
+                (-100000, 100000)
+            } else if mode == 2 {
+                (0, 65535)
             } else {
-                (b, a)
+                let a = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
+                let b = std.prop.draw(mut s, std.prop.i64_in(I64_MIN, I64_MAX))
+                if a <= b {
+                    (a, b)
+                } else {
+                    (b, a)
+                }
             }
-        }
-        let baseline = std.prop.draw(mut s, std.prop.i64_in(min, max))
-        let small_bits: u32 = int.narrow(std.prop.below(mut s, 16))
-        let value = match std.prop.below(mut s, 5) {
-            0 => baseline,
-            1 => if baseline < max {
-                baseline + 1
-            } else {
-                baseline
-            },
-            2 => if baseline > min {
-                baseline - 1
-            } else {
-                baseline
-            },
-            3 => if std.prop.below(mut s, 2) == 0 {
-                min
-            } else {
-                max
-            },
-            _ => std.prop.draw(mut s, std.prop.i64_in(min, max)),
-        }
-        DeltaCase(min, max, baseline, value, small_bits)
-    }, fn(_v: DeltaCase, mut out: String) {
-        string.push(mut out, "DeltaCase")
-    })
+            let baseline = std.prop.draw(mut s, std.prop.i64_in(min, max))
+            let small_bits: u32 = int.narrow(std.prop.below(mut s, 16))
+            let value = match std.prop.below(mut s, 5) {
+                0 => baseline,
+                1 => if baseline < max {
+                    baseline + 1
+                } else {
+                    baseline
+                },
+                2 => if baseline > min {
+                    baseline - 1
+                } else {
+                    baseline
+                },
+                3 => if std.prop.below(mut s, 2) == 0 {
+                    min
+                } else {
+                    max
+                },
+                _ => std.prop.draw(mut s, std.prop.i64_in(min, max)),
+            }
+            DeltaCase(min, max, baseline, value, small_bits)
+        },
+        fn(_v: DeltaCase, mut out: String) {
+            string.push(mut out, "DeltaCase")
+        },
+    )
 }
 
 /// Catches baseline-delta round-trip errors, unchanged values using > 1 bit,
@@ -1054,8 +1176,15 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
     }
     // Baseline float & baseline quat unchanged uses exact 1 bit.
     let mut wf = writer()
-    let _ = result.unwrap(write_baseline_float(mut wf, (3.25 : f32), (3.25 : f32), (0.0 : f32),
-        (10.0 : f32), (0.01 : f32)))
+    let _ = result
+        .unwrap(write_baseline_float(
+        mut wf,
+        (3.25 : f32),
+        (3.25 : f32),
+        (0.0 : f32),
+        (10.0 : f32),
+        (0.01 : f32),
+    ))
     let q0 = quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32))
     let _ = result.unwrap(write_baseline_quat(mut wf, q0, q0, 10))
     if bits_written(wf) != 2 {
@@ -1066,8 +1195,9 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
         fail("reader_bits failed")
     }
     let mut rf = rf0
-    let Ok(f_got) = read_baseline_float(mut rf, (3.25 : f32), (0.0 : f32), (10.0 : f32),
-        (0.01 : f32)) else {
+    let Ok(
+        f_got,
+    ) = read_baseline_float(mut rf, (3.25 : f32), (0.0 : f32), (10.0 : f32), (0.01 : f32)) else {
         fail("read_baseline_float unchanged failed")
     }
     let Ok(q_got) = read_baseline_quat(mut rf, q0, 10) else {
@@ -1076,78 +1206,83 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
     if !float.eq(f_got, (3.25 : f32)) || !float.eq(q_got.w, (1.0 : f32)) {
         fail("unchanged baseline float/quat returned wrong value")
     }
-    check_prop(300, delta_case_gen(), fn(c: DeltaCase) -> Result[(), String] {
-        // 1. Plain baseline_int (1 bit unchanged).
-        let mut wb = writer()
-        if write_baseline_int(mut wb, c.value, c.baseline, c.min, c.max) != Ok(()) {
-            return Error(string.from("write_baseline_int failed"))
-        }
-        let b_bits = bits_written(wb)
-        if c.value == c.baseline && b_bits != 1 {
-            return Error(string.from("unchanged write_baseline_int did not use 1 bit"))
-        }
-        let bdata = finish(take wb)
-        let Ok(rb0) = reader_bits(bdata, b_bits) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut rb = rb0
-        if read_baseline_int(mut rb, c.baseline, c.min, c.max) != Ok(c.value) {
-            return Error(string.from("read_baseline_int mismatch"))
-        }
-        // 2. Small-delta bounded int.
-        let mut wd = writer()
-        if write_delta_int(mut wd, c.value, c.baseline, c.min, c.max, c.small_bits) != Ok(()) {
-            return Error(string.from("write_delta_int failed"))
-        }
-        let d_bits = bits_written(wd)
-        let umin: u64 = int.truncate(c.min)
-        let umax: u64 = int.truncate(c.max)
-        let full_bits = bits_required(int.wrapping_sub(umax, umin))
-        if c.value == c.baseline {
-            if d_bits != 1 {
-                return Error(string.from("unchanged write_delta_int did not use 1 bit"))
+    check_prop(
+        300,
+        delta_case_gen(),
+        fn(c: DeltaCase) -> Result[(), String] {
+            // 1. Plain baseline_int (1 bit unchanged).
+            let mut wb = writer()
+            if write_baseline_int(mut wb, c.value, c.baseline, c.min, c.max) != Ok(()) {
+                return Error(string.from("write_baseline_int failed"))
             }
-        } else if c.small_bits > 0 && c.small_bits + 2 < full_bits {
-            let uval: u64 = int.truncate(c.value)
-            let ubase: u64 = int.truncate(c.baseline)
-            let mag = if c.value < c.baseline {
-                int.wrapping_sub(ubase, uval)
-            } else {
-                int.wrapping_sub(uval, ubase)
+            let b_bits = bits_written(wb)
+            if c.value == c.baseline && b_bits != 1 {
+                return Error(string.from("unchanged write_baseline_int did not use 1 bit"))
             }
-            let max_small: u64 = 1u64 << int.widen(c.small_bits - 1)
-            if mag <= max_small && d_bits >= int.widen(full_bits) {
-                return Error(
-                    string.from("small delta did not use fewer bits than full bounded int"))
+            let bdata = finish(take wb)
+            let Ok(rb0) = reader_bits(bdata, b_bits) else {
+                return Error(string.from("reader_bits failed"))
             }
-        }
-        let ddata = finish(take wd)
-        let Ok(rd0) = reader_bits(ddata, d_bits) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut rd = rd0
-        if read_delta_int(mut rd, c.baseline, c.min, c.max, c.small_bits) != Ok(c.value) {
-            return Error(string.from("read_delta_int round-trip mismatch"))
-        }
-        // 3. Unsigned delta_uint over non-negative projection.
-        let ubase = int.wrapping_sub(int.truncate(c.baseline), umin)
-        let uval = int.wrapping_sub(int.truncate(c.value), umin)
-        let range = int.wrapping_sub(umax, umin)
-        let mut wdu = writer()
-        if write_delta_uint(mut wdu, uval, ubase, 0, range, c.small_bits) != Ok(()) {
-            return Error(string.from("write_delta_uint failed"))
-        }
-        let du_bits = bits_written(wdu)
-        let dudata = finish(take wdu)
-        let Ok(rdu0) = reader_bits(dudata, du_bits) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut rdu = rdu0
-        if read_delta_uint(mut rdu, ubase, 0, range, c.small_bits) != Ok(uval) {
-            return Error(string.from("read_delta_uint round-trip mismatch"))
-        }
-        Ok(())
-    })
+            let mut rb = rb0
+            if read_baseline_int(mut rb, c.baseline, c.min, c.max) != Ok(c.value) {
+                return Error(string.from("read_baseline_int mismatch"))
+            }
+            // 2. Small-delta bounded int.
+            let mut wd = writer()
+            if write_delta_int(mut wd, c.value, c.baseline, c.min, c.max, c.small_bits) != Ok(()) {
+                return Error(string.from("write_delta_int failed"))
+            }
+            let d_bits = bits_written(wd)
+            let umin: u64 = int.truncate(c.min)
+            let umax: u64 = int.truncate(c.max)
+            let full_bits = bits_required(int.wrapping_sub(umax, umin))
+            if c.value == c.baseline {
+                if d_bits != 1 {
+                    return Error(string.from("unchanged write_delta_int did not use 1 bit"))
+                }
+            } else if c.small_bits > 0 && c.small_bits + 2 < full_bits {
+                let uval: u64 = int.truncate(c.value)
+                let ubase: u64 = int.truncate(c.baseline)
+                let mag = if c.value < c.baseline {
+                    int.wrapping_sub(ubase, uval)
+                } else {
+                    int.wrapping_sub(uval, ubase)
+                }
+                let max_small: u64 = 1u64 << int.widen(c.small_bits - 1)
+                if mag <= max_small && d_bits >= int.widen(full_bits) {
+                    return Error(string.from(
+                        "small delta did not use fewer bits than full bounded int",
+                    ))
+                }
+            }
+            let ddata = finish(take wd)
+            let Ok(rd0) = reader_bits(ddata, d_bits) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut rd = rd0
+            if read_delta_int(mut rd, c.baseline, c.min, c.max, c.small_bits) != Ok(c.value) {
+                return Error(string.from("read_delta_int round-trip mismatch"))
+            }
+            // 3. Unsigned delta_uint over non-negative projection.
+            let ubase = int.wrapping_sub(int.truncate(c.baseline), umin)
+            let uval = int.wrapping_sub(int.truncate(c.value), umin)
+            let range = int.wrapping_sub(umax, umin)
+            let mut wdu = writer()
+            if write_delta_uint(mut wdu, uval, ubase, 0, range, c.small_bits) != Ok(()) {
+                return Error(string.from("write_delta_uint failed"))
+            }
+            let du_bits = bits_written(wdu)
+            let dudata = finish(take wdu)
+            let Ok(rdu0) = reader_bits(dudata, du_bits) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut rdu = rdu0
+            if read_delta_uint(mut rdu, ubase, 0, range, c.small_bits) != Ok(uval) {
+                return Error(string.from("read_delta_uint round-trip mismatch"))
+            }
+            Ok(())
+        },
+    )
 }
 
 // --- Law 9: Symbol model round trip and out-of-range refusal (§A7) ---
@@ -1158,26 +1293,29 @@ type SymbolCase {
 }
 
 fn symbol_case_gen() -> std.prop.Gen[SymbolCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> SymbolCase {
-        let id: u32 = int.truncate(std.prop.word(mut s))
-        let max_symbol: u64 = match std.prop.below(mut s, 6) {
-            0 => 0,
-            1 => 1,
-            2 => 5,
-            3 => 255,
-            4 => U64_MAX,
-            _ => std.prop.word(mut s),
-        }
-        let value: u64 = match std.prop.below(mut s, 4) {
-            0 => 0,
-            1 => max_symbol,
-            2 => max_symbol / 2,
-            _ => std.prop.draw(mut s, std.prop.u64_in(0, max_symbol)),
-        }
-        SymbolCase(id, max_symbol, value)
-    }, fn(_v: SymbolCase, mut out: String) {
-        string.push(mut out, "SymbolCase")
-    })
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> SymbolCase {
+            let id: u32 = int.truncate(std.prop.word(mut s))
+            let max_symbol: u64 = match std.prop.below(mut s, 6) {
+                0 => 0,
+                1 => 1,
+                2 => 5,
+                3 => 255,
+                4 => U64_MAX,
+                _ => std.prop.word(mut s),
+            }
+            let value: u64 = match std.prop.below(mut s, 4) {
+                0 => 0,
+                1 => max_symbol,
+                2 => max_symbol / 2,
+                _ => std.prop.draw(mut s, std.prop.u64_in(0, max_symbol)),
+            }
+            SymbolCase(id, max_symbol, value)
+        },
+        fn(_v: SymbolCase, mut out: String) {
+            string.push(mut out, "SymbolCase")
+        },
+    )
 }
 
 /// Catches symbol writes against a Model corrupting bits, using the wrong width,
@@ -1196,36 +1334,43 @@ fn law_symbol_model_round_trip_and_refusals() -> Result[(), ()] {
     if read_symbol(mut rs, model(42, 5)) != Error(OutOfRange) {
         fail("read_symbol failed to refuse smuggled symbol above model_max")
     }
-    check_prop(250, symbol_case_gen(), fn(c: SymbolCase) -> Result[(), String] {
-        let m = model(c.id, c.max_symbol)
-        if model_id(m) != c.id || model_max(m) != c.max_symbol || model_width(m) !=
-            oracle_bits_required(c.max_symbol) {
-            return Error(string.from("Model metadata mismatch"))
-        }
-        let mut w = writer()
-        if c.max_symbol < U64_MAX {
-            if write_symbol(mut w, c.max_symbol + 1, m) != Error(OutOfRange) || bits_written(w) !=
-                0 {
-                return Error(string.from("write_symbol failed to refuse value > model_max cleanly"))
+    check_prop(
+        250,
+        symbol_case_gen(),
+        fn(c: SymbolCase) -> Result[(), String] {
+            let m = model(c.id, c.max_symbol)
+            if model_id(m) != c.id
+                || model_max(m) != c.max_symbol
+                || model_width(m) != oracle_bits_required(c.max_symbol) {
+                return Error(string.from("Model metadata mismatch"))
             }
-        }
-        if write_symbol(mut w, c.value, m) != Ok(()) {
-            return Error(string.from("write_symbol refused valid symbol"))
-        }
-        let w_bits = bits_written(w)
-        if w_bits != int.widen(model_width(m)) {
-            return Error(string.from("write_symbol wrote wrong bit count"))
-        }
-        let data = finish(take w)
-        let Ok(r0) = reader_bits(data, w_bits) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut r = r0
-        if read_symbol(mut r, m) != Ok(c.value) {
-            return Error(string.from("read_symbol round-trip mismatch"))
-        }
-        Ok(())
-    })
+            let mut w = writer()
+            if c.max_symbol < U64_MAX {
+                if write_symbol(mut w, c.max_symbol + 1, m) != Error(OutOfRange)
+                    || bits_written(w) != 0 {
+                    return Error(string.from(
+                        "write_symbol failed to refuse value > model_max cleanly",
+                    ))
+                }
+            }
+            if write_symbol(mut w, c.value, m) != Ok(()) {
+                return Error(string.from("write_symbol refused valid symbol"))
+            }
+            let w_bits = bits_written(w)
+            if w_bits != int.widen(model_width(m)) {
+                return Error(string.from("write_symbol wrote wrong bit count"))
+            }
+            let data = finish(take w)
+            let Ok(r0) = reader_bits(data, w_bits) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut r = r0
+            if read_symbol(mut r, m) != Ok(c.value) {
+                return Error(string.from("read_symbol round-trip mismatch"))
+            }
+            Ok(())
+        },
+    )
 }
 
 // --- Law 8: Truncation at EVERY bit position and EVERY byte position ---
@@ -1243,27 +1388,40 @@ type StreamPacket {
 }
 
 fn packet_gen() -> std.prop.Gen[StreamPacket] {
-    std.prop.make(fn(mut s: std.prop.Source) -> StreamPacket {
-        let flag = std.prop.draw(mut s, std.prop.bool_())
-        let bounded = std.prop.draw(mut s, std.prop.i64_in(-500, 500))
-        let u24_val: u32 = int.truncate(std.prop.draw(mut s, std.prop.u64_in(0, 0xFFFFFF)))
-        let raw = std.prop.draw(mut s, std.prop.bytes_of(0, 8))
-        let uleb = std.prop.draw(mut s, std.prop.u64_in(0, 1000000))
-        let sleb = std.prop.draw(mut s, std.prop.i64_in(-1000000, 1000000))
-        let zz = std.prop.draw(mut s, std.prop.i64_in(-1000000, 1000000))
-        let qf_i = std.prop.draw(mut s, std.prop.i64_in(-1000, 1000))
-        let qf_f: f32 = float.from_int(qf_i)
-        let qfloat: f32 = qf_f * (0.05 : f32)
-        let rx: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-100, 100)))
-        let ry: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-100, 100)))
-        let rz: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-100, 100)))
-        let rw: f32 = float.from_int(1 + std.prop.below(mut s, 100))
-        let delta_val = std.prop.draw(mut s, std.prop.i64_in(-1000, 1000))
-        StreamPacket(flag, bounded, u24_val, raw: take raw, uleb, sleb, zz, qfloat,
-            rot: quat(rx, ry, rz, rw), delta_val)
-    }, fn(_v: StreamPacket, mut out: String) {
-        string.push(mut out, "StreamPacket")
-    })
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> StreamPacket {
+            let flag = std.prop.draw(mut s, std.prop.bool_())
+            let bounded = std.prop.draw(mut s, std.prop.i64_in(-500, 500))
+            let u24_val: u32 = int.truncate(std.prop.draw(mut s, std.prop.u64_in(0, 0xFFFFFF)))
+            let raw = std.prop.draw(mut s, std.prop.bytes_of(0, 8))
+            let uleb = std.prop.draw(mut s, std.prop.u64_in(0, 1000000))
+            let sleb = std.prop.draw(mut s, std.prop.i64_in(-1000000, 1000000))
+            let zz = std.prop.draw(mut s, std.prop.i64_in(-1000000, 1000000))
+            let qf_i = std.prop.draw(mut s, std.prop.i64_in(-1000, 1000))
+            let qf_f: f32 = float.from_int(qf_i)
+            let qfloat: f32 = qf_f * (0.05 : f32)
+            let rx: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-100, 100)))
+            let ry: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-100, 100)))
+            let rz: f32 = float.from_int(std.prop.draw(mut s, std.prop.i64_in(-100, 100)))
+            let rw: f32 = float.from_int(1 + std.prop.below(mut s, 100))
+            let delta_val = std.prop.draw(mut s, std.prop.i64_in(-1000, 1000))
+            StreamPacket(
+                flag,
+                bounded,
+                u24_val,
+                raw: take raw,
+                uleb,
+                sleb,
+                zz,
+                qfloat,
+                rot: quat(rx, ry, rz, rw),
+                delta_val,
+            )
+        },
+        fn(_v: StreamPacket, mut out: String) {
+            string.push(mut out, "StreamPacket")
+        },
+    )
 }
 
 fn write_packet(mut w: Writer, p: StreamPacket) -> Result[(), Error] {
@@ -1297,76 +1455,84 @@ fn read_packet(mut r: Reader, raw_len: u64) -> Result[(), Error] {
 /// when a stream is cut at any bit position (or byte position on ByteReader).
 @test
 fn law_truncation_every_bit_position_refused() -> Result[(), ()] {
-    check_prop(60, packet_gen(), fn(p: StreamPacket) -> Result[(), String] {
-        let mut w = writer()
-        if write_packet(mut w, p) != Ok(()) {
-            return Error(string.from("write_packet failed"))
-        }
-        let total = bits_written(w)
-        let full = finish(take w)
-        // Full stream must succeed.
-        let Ok(r_full0) = reader_bits(full, total) else {
-            return Error(string.from("reader_bits failed on full stream"))
-        }
-        let mut r_full = r_full0
-        if read_packet(mut r_full, list.len(p.raw)) != Ok(()) {
-            return Error(string.from("read_packet failed on full stream"))
-        }
-        // Every single bit truncation 0 .. total must return Error(Truncated) (or NonZeroPadding
-        // only never, because cut bits before align fail with Truncated or valid pad bits are
-        // strictly inside the full stream). Wait: poisoning bits past `cut` leaves bits < cut
-        // untouched, so any read needing a bit >= cut MUST fail with Truncated!
-        for cut in 0u64 .. total {
-            let cut_bytes = truncate_bytes_for_bits(full, cut)
-            let Ok(rc0) = reader_bits(cut_bytes, cut) else {
-                return Error(string.from("reader_bits failed on cut"))
+    check_prop(
+        60,
+        packet_gen(),
+        fn(p: StreamPacket) -> Result[(), String] {
+            let mut w = writer()
+            if write_packet(mut w, p) != Ok(()) {
+                return Error(string.from("write_packet failed"))
             }
-            let mut rc = rc0
-            if read_packet(mut rc, list.len(p.raw)) != Error(Truncated) {
-                return Error(string.from("truncated bit stream was not refused with Truncated"))
+            let total = bits_written(w)
+            let full = finish(take w)
+            // Full stream must succeed.
+            let Ok(r_full0) = reader_bits(full, total) else {
+                return Error(string.from("reader_bits failed on full stream"))
             }
-            if !is_failed(rc) || read_bits(mut rc, 0) != Error(Truncated) {
-                return Error(string.from("reader did not latch failed state after Truncated"))
+            let mut r_full = r_full0
+            if read_packet(mut r_full, list.len(p.raw)) != Ok(()) {
+                return Error(string.from("read_packet failed on full stream"))
             }
-        }
-        // Also verify ByteReader truncated at every byte position 0 .. len.
-        let mut bw = byte_writer()
-        bw_put_u8(mut bw, 7)
-        bw_put_u16_le(mut bw, 513)
-        let _ = result.unwrap(bw_put_u24_le(mut bw, p.u24_val))
-        bw_put_u32_le(mut bw, 0x12345678u32)
-        let _ = result.unwrap(bw_put_u48_le(mut bw, 0x123456789ABCu64))
-        bw_put_u64_le(mut bw, 0x0102030405060708u64)
-        bw_put_uleb128(mut bw, p.uleb)
-        bw_put_sleb128(mut bw, p.sleb)
-        bw_put_zigzag(mut bw, p.zz)
-        bw_put_bytes(mut bw, p.raw)
-        let bfull = bw_finish(take bw)
-        let blen = list.len(bfull)
-        for bcut in 0u64 .. blen {
-            let mut br = byte_reader(list.slice(bfull, 0, bcut))
-            let ok = match br_read_u8(mut br) {
-                Error(e) => Error(e),
-                Ok(_) => match br_read_u16_le(mut br) {
+            // Every single bit truncation 0 .. total must return Error(Truncated) (or NonZeroPadding
+            // only never, because cut bits before align fail with Truncated or valid pad bits are
+            // strictly inside the full stream). Wait: poisoning bits past `cut` leaves bits < cut
+            // untouched, so any read needing a bit >= cut MUST fail with Truncated!
+            for cut in 0u64 .. total {
+                let cut_bytes = truncate_bytes_for_bits(full, cut)
+                let Ok(rc0) = reader_bits(cut_bytes, cut) else {
+                    return Error(string.from("reader_bits failed on cut"))
+                }
+                let mut rc = rc0
+                if read_packet(mut rc, list.len(p.raw)) != Error(Truncated) {
+                    return Error(string.from("truncated bit stream was not refused with Truncated"))
+                }
+                if !is_failed(rc) || read_bits(mut rc, 0) != Error(Truncated) {
+                    return Error(string.from("reader did not latch failed state after Truncated"))
+                }
+            }
+            // Also verify ByteReader truncated at every byte position 0 .. len.
+            let mut bw = byte_writer()
+            bw_put_u8(mut bw, 7)
+            bw_put_u16_le(mut bw, 513)
+            let _ = result.unwrap(bw_put_u24_le(mut bw, p.u24_val))
+            bw_put_u32_le(mut bw, 0x12345678u32)
+            let _ = result.unwrap(bw_put_u48_le(mut bw, 0x123456789ABCu64))
+            bw_put_u64_le(mut bw, 0x0102030405060708u64)
+            bw_put_uleb128(mut bw, p.uleb)
+            bw_put_sleb128(mut bw, p.sleb)
+            bw_put_zigzag(mut bw, p.zz)
+            bw_put_bytes(mut bw, p.raw)
+            let bfull = bw_finish(take bw)
+            let blen = list.len(bfull)
+            for bcut in 0u64 .. blen {
+                let mut br = byte_reader(list.slice(bfull, 0, bcut))
+                let ok = match br_read_u8(mut br) {
                     Error(e) => Error(e),
-                    Ok(_) => match br_read_u24_le(mut br) {
+                    Ok(_) => match br_read_u16_le(mut br) {
                         Error(e) => Error(e),
-                        Ok(_) => match br_read_u32_le(mut br) {
+                        Ok(_) => match br_read_u24_le(mut br) {
                             Error(e) => Error(e),
-                            Ok(_) => match br_read_u48_le(mut br) {
+                            Ok(_) => match br_read_u32_le(mut br) {
                                 Error(e) => Error(e),
-                                Ok(_) => match br_read_u64_le(mut br) {
+                                Ok(_) => match br_read_u48_le(mut br) {
                                     Error(e) => Error(e),
-                                    Ok(_) => match br_read_uleb128(mut br) {
+                                    Ok(_) => match br_read_u64_le(mut br) {
                                         Error(e) => Error(e),
-                                        Ok(_) => match br_read_sleb128(mut br) {
+                                        Ok(_) => match br_read_uleb128(mut br) {
                                             Error(e) => Error(e),
-                                            Ok(_) => match br_read_zigzag(mut br) {
+                                            Ok(_) => match br_read_sleb128(mut br) {
                                                 Error(e) => Error(e),
-                                                Ok(_) => match br_read_bytes(mut br,
-                                                    list.len(p.raw)) {
+                                                Ok(_) => match br_read_zigzag(mut br) {
                                                     Error(e) => Error(e),
-                                                    Ok(_) => Ok(()),
+                                                    Ok(
+                                                        _,
+                                                    ) => match br_read_bytes(
+                                                        mut br,
+                                                        list.len(p.raw),
+                                                    ) {
+                                                        Error(e) => Error(e),
+                                                        Ok(_) => Ok(()),
+                                                    },
                                                 },
                                             },
                                         },
@@ -1375,14 +1541,14 @@ fn law_truncation_every_bit_position_refused() -> Result[(), ()] {
                             },
                         },
                     },
-                },
+                }
+                if ok != Error(Truncated) {
+                    return Error(string.from("truncated ByteReader stream was not refused"))
+                }
             }
-            if ok != Error(Truncated) {
-                return Error(string.from("truncated ByteReader stream was not refused"))
-            }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
 
 // Compile-time proof that public value/spec types carry `send + shareable`.
@@ -1402,101 +1568,110 @@ type SharedValueTypesProof: send + shareable {
 fn law_writer_reset_zero_alloc_and_parity() -> Result[(), ()] {
     let _proof = SharedValueTypesProof(
         float_spec: result.unwrap(float_spec((-1.0 : f32), (1.0 : f32), (0.25 : f32))),
-        sym_model: model(1, 15), rot: quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)),
-        err: OutOfRange)
-    check_prop(120, packet_gen(), fn(p: StreamPacket) -> Result[(), String] {
-        // Fresh reference encoding.
-        let mut w_fresh = writer()
-        if write_packet(mut w_fresh, p) != Ok(()) {
-            return Error(string.from("fresh write_packet failed"))
-        }
-        let expected_bits = bits_written(w_fresh)
-        let expected_bytes = finish(take w_fresh)
-        // Preallocated writer dirtied with unaligned bits + words before reset.
-        let mut w_reuse = writer_with_capacity(list.len(expected_bytes) + 32)
-        if write_bits(mut w_reuse, 0x15u32, 5) != Ok(()) {
-            return Error(string.from("dirty prefix write failed"))
-        }
-        write_u64(mut w_reuse, 0xDEADBEEFCAFEBABEu64)
-        if write_bits(mut w_reuse, 0x3u32, 3) != Ok(()) {
-            return Error(string.from("dirty suffix write failed"))
-        }
-        // Reset and refill twice under `bound bytes 0`: must admit zero bytes.
-        let zero_alloc_res = bound bytes 0 {
-            reset(mut w_reuse)
-            let clean_after_reset = bits_written(w_reuse) == 0 && bytes_written(w_reuse) == 0
-            let r1 = write_packet(mut w_reuse, p)
-            reset(mut w_reuse)
-            let r2 = write_packet(mut w_reuse, p)
-            let reused_bits = bits_written(w_reuse)
-            let out = finish(take w_reuse)
-            (clean_after_reset, r1, r2, reused_bits, take out)
-        }
-        let Ok((clean_after_reset, r1, r2, reused_bits, reused_bytes)) = zero_alloc_res else {
-            return Error(string.from("writer reset + refill allocated under bound bytes 0"))
-        }
-        if !clean_after_reset || r1 != Ok(()) || r2 != Ok(()) {
-            return Error(string.from("writer reset failed to clear state or write_packet failed"))
-        }
-        if reused_bits != expected_bits || !bytes_equal(reused_bytes, expected_bytes) {
-            return Error(string.from("reset writer bytes diverged from fresh writer"))
-        }
-        // Reader reset clears cursor and latched failure, then re-reads identically.
-        let Ok(r0) = reader_bits(reused_bytes, reused_bits) else {
-            return Error(string.from("reader_bits failed"))
-        }
-        let mut r = r0
-        let _ = read_bits(mut r, 3)
-        // Force a latched Truncated failure by reading past total_bits.
-        while !is_failed(r) {
-            let _ = read_bits(mut r, 32)
-        }
-        reader_reset(mut r)
-        if is_failed(r) || bits_read(r) != 0 || bits_remaining(r) != reused_bits {
-            return Error(string.from("reader_reset did not clear cursor and failed state"))
-        }
-        if read_packet(mut r, list.len(p.raw)) != Ok(()) || bits_read(r) != reused_bits {
-            return Error(string.from("read_packet failed after reader_reset"))
-        }
-        // ByteWriter reset under bound bytes 0 and ByteReader reset.
-        let mut bw_fresh = byte_writer()
-        bw_put_u32_le(mut bw_fresh, p.u24_val)
-        bw_put_uleb128(mut bw_fresh, p.uleb)
-        bw_put_sleb128(mut bw_fresh, p.sleb)
-        bw_put_bytes(mut bw_fresh, p.raw)
-        let bw_expected = bw_finish(take bw_fresh)
-        let mut bw_reuse = byte_writer_with_capacity(list.len(bw_expected) + 16)
-        bw_put_u64_le(mut bw_reuse, 0x0123456789ABCDEFu64)
-        let bw_zero_res = bound bytes 0 {
-            bw_reset(mut bw_reuse)
-            let empty_ok = bw_len(bw_reuse) == 0
-            bw_put_u32_le(mut bw_reuse, p.u24_val)
-            bw_put_uleb128(mut bw_reuse, p.uleb)
-            bw_put_sleb128(mut bw_reuse, p.sleb)
-            bw_put_bytes(mut bw_reuse, p.raw)
-            (empty_ok, bw_finish(take bw_reuse))
-        }
-        let Ok((bw_empty_ok, bw_got)) = bw_zero_res else {
-            return Error(string.from("bw_reset + refill allocated under bound bytes 0"))
-        }
-        if !bw_empty_ok || !bytes_equal(bw_got, bw_expected) {
-            return Error(string.from("bw_reset bytes diverged from fresh ByteWriter"))
-        }
-        let mut br = byte_reader(bw_got)
-        let _ = br_skip(mut br, list.len(bw_got) + 1)
-        if !br_is_failed(br) {
-            return Error(string.from("expected ByteReader to latch failed state"))
-        }
-        br_reset(mut br)
-        if br_is_failed(br) || br_pos(br) != 0 || br_remaining(br) != list.len(bw_got) {
-            return Error(string.from("br_reset did not restore cursor and clear failed state"))
-        }
-        if br_read_u32_le(mut br) != Ok(p.u24_val) || br_read_uleb128(mut br) != Ok(p.uleb) ||
-            br_read_sleb128(mut br) != Ok(p.sleb) {
-            return Error(string.from("ByteReader read mismatch after br_reset"))
-        }
-        Ok(())
-    })
+        sym_model: model(1, 15),
+        rot: quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)),
+        err: OutOfRange,
+    )
+    check_prop(
+        120,
+        packet_gen(),
+        fn(p: StreamPacket) -> Result[(), String] {
+            // Fresh reference encoding.
+            let mut w_fresh = writer()
+            if write_packet(mut w_fresh, p) != Ok(()) {
+                return Error(string.from("fresh write_packet failed"))
+            }
+            let expected_bits = bits_written(w_fresh)
+            let expected_bytes = finish(take w_fresh)
+            // Preallocated writer dirtied with unaligned bits + words before reset.
+            let mut w_reuse = writer_with_capacity(list.len(expected_bytes) + 32)
+            if write_bits(mut w_reuse, 0x15u32, 5) != Ok(()) {
+                return Error(string.from("dirty prefix write failed"))
+            }
+            write_u64(mut w_reuse, 0xDEADBEEFCAFEBABEu64)
+            if write_bits(mut w_reuse, 0x3u32, 3) != Ok(()) {
+                return Error(string.from("dirty suffix write failed"))
+            }
+            // Reset and refill twice under `bound bytes 0`: must admit zero bytes.
+            let zero_alloc_res = bound bytes 0 {
+                reset(mut w_reuse)
+                let clean_after_reset = bits_written(w_reuse) == 0 && bytes_written(w_reuse) == 0
+                let r1 = write_packet(mut w_reuse, p)
+                reset(mut w_reuse)
+                let r2 = write_packet(mut w_reuse, p)
+                let reused_bits = bits_written(w_reuse)
+                let out = finish(take w_reuse)
+                (clean_after_reset, r1, r2, reused_bits, take out)
+            }
+            let Ok((clean_after_reset, r1, r2, reused_bits, reused_bytes)) = zero_alloc_res else {
+                return Error(string.from("writer reset + refill allocated under bound bytes 0"))
+            }
+            if !clean_after_reset || r1 != Ok(()) || r2 != Ok(()) {
+                return Error(string.from(
+                    "writer reset failed to clear state or write_packet failed",
+                ))
+            }
+            if reused_bits != expected_bits || !bytes_equal(reused_bytes, expected_bytes) {
+                return Error(string.from("reset writer bytes diverged from fresh writer"))
+            }
+            // Reader reset clears cursor and latched failure, then re-reads identically.
+            let Ok(r0) = reader_bits(reused_bytes, reused_bits) else {
+                return Error(string.from("reader_bits failed"))
+            }
+            let mut r = r0
+            let _ = read_bits(mut r, 3)
+            // Force a latched Truncated failure by reading past total_bits.
+            while !is_failed(r) {
+                let _ = read_bits(mut r, 32)
+            }
+            reader_reset(mut r)
+            if is_failed(r) || bits_read(r) != 0 || bits_remaining(r) != reused_bits {
+                return Error(string.from("reader_reset did not clear cursor and failed state"))
+            }
+            if read_packet(mut r, list.len(p.raw)) != Ok(()) || bits_read(r) != reused_bits {
+                return Error(string.from("read_packet failed after reader_reset"))
+            }
+            // ByteWriter reset under bound bytes 0 and ByteReader reset.
+            let mut bw_fresh = byte_writer()
+            bw_put_u32_le(mut bw_fresh, p.u24_val)
+            bw_put_uleb128(mut bw_fresh, p.uleb)
+            bw_put_sleb128(mut bw_fresh, p.sleb)
+            bw_put_bytes(mut bw_fresh, p.raw)
+            let bw_expected = bw_finish(take bw_fresh)
+            let mut bw_reuse = byte_writer_with_capacity(list.len(bw_expected) + 16)
+            bw_put_u64_le(mut bw_reuse, 0x0123456789ABCDEFu64)
+            let bw_zero_res = bound bytes 0 {
+                bw_reset(mut bw_reuse)
+                let empty_ok = bw_len(bw_reuse) == 0
+                bw_put_u32_le(mut bw_reuse, p.u24_val)
+                bw_put_uleb128(mut bw_reuse, p.uleb)
+                bw_put_sleb128(mut bw_reuse, p.sleb)
+                bw_put_bytes(mut bw_reuse, p.raw)
+                (empty_ok, bw_finish(take bw_reuse))
+            }
+            let Ok((bw_empty_ok, bw_got)) = bw_zero_res else {
+                return Error(string.from("bw_reset + refill allocated under bound bytes 0"))
+            }
+            if !bw_empty_ok || !bytes_equal(bw_got, bw_expected) {
+                return Error(string.from("bw_reset bytes diverged from fresh ByteWriter"))
+            }
+            let mut br = byte_reader(bw_got)
+            let _ = br_skip(mut br, list.len(bw_got) + 1)
+            if !br_is_failed(br) {
+                return Error(string.from("expected ByteReader to latch failed state"))
+            }
+            br_reset(mut br)
+            if br_is_failed(br) || br_pos(br) != 0 || br_remaining(br) != list.len(bw_got) {
+                return Error(string.from("br_reset did not restore cursor and clear failed state"))
+            }
+            if br_read_u32_le(mut br) != Ok(p.u24_val)
+                || br_read_uleb128(mut br) != Ok(p.uleb)
+                || br_read_sleb128(mut br) != Ok(p.sleb) {
+                return Error(string.from("ByteReader read mismatch after br_reset"))
+            }
+            Ok(())
+        },
+    )
 }
 
 // --- Law 11: Exact-grid fast path matches 3-point f64 neighbour search oracle ---
@@ -1567,57 +1742,61 @@ type ExactGridCase {
 }
 
 fn exact_grid_case_gen() -> std.prop.Gen[ExactGridCase] {
-    std.prop.make(fn(mut s: std.prop.Source) -> ExactGridCase {
-        let res_pow = std.prop.below(mut s, 7)
-        let res: f32 = match res_pow {
-            0 => (0.015625 : f32),
-            1 => (0.03125 : f32),
-            2 => (0.0625 : f32),
-            3 => (0.125 : f32),
-            4 => (0.25 : f32),
-            5 => (0.5 : f32),
-            _ => (1.0 : f32),
-        }
-        let min_steps = std.prop.draw(mut s, std.prop.i64_in(-4096, 4096))
-        let span_steps = 1 + std.prop.below(mut s, 4096)
-        let min_steps_f: f32 = float.from_int(min_steps)
-        let span_steps_f: f32 = float.from_int(span_steps)
-        let min: f32 = min_steps_f * res
-        let max: f32 = min + span_steps_f * res
-        let value: f32 = match std.prop.below(mut s, 5) {
-            0 => {
-                // Exact grid point.
-                let k = std.prop.below(mut s, span_steps + 1)
-                let kf: f64 = float.from_int(k)
-                float.narrow(float.widen(min) + kf * float.widen(res))
-            },
-            1 => {
-                // Exact midpoint between two adjacent grid points.
-                let k = std.prop.below(mut s, span_steps)
-                let kf: f64 = float.from_int(k)
-                float.narrow(float.widen(min) + (kf + 0.5) * float.widen(res))
-            },
-            2 => min,
-            3 => max,
-            _ => {
-                // Random value strictly between grid points.
-                let frac_num: f64 = float.from_int(std.prop.below(mut s, 1000001))
-                let frac = frac_num / 1000000.0
-                let v = float.narrow(
-                    float.widen(min) + frac * (float.widen(max) - float.widen(min)))
-                if float.lt(v, min) {
-                    min
-                } else if float.gt(v, max) {
-                    max
-                } else {
-                    v
-                }
-            },
-        }
-        ExactGridCase(min, max, res, value)
-    }, fn(_v: ExactGridCase, mut out: String) {
-        string.push(mut out, "ExactGridCase")
-    })
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> ExactGridCase {
+            let res_pow = std.prop.below(mut s, 7)
+            let res: f32 = match res_pow {
+                0 => (0.015625 : f32),
+                1 => (0.03125 : f32),
+                2 => (0.0625 : f32),
+                3 => (0.125 : f32),
+                4 => (0.25 : f32),
+                5 => (0.5 : f32),
+                _ => (1.0 : f32),
+            }
+            let min_steps = std.prop.draw(mut s, std.prop.i64_in(-4096, 4096))
+            let span_steps = 1 + std.prop.below(mut s, 4096)
+            let min_steps_f: f32 = float.from_int(min_steps)
+            let span_steps_f: f32 = float.from_int(span_steps)
+            let min: f32 = min_steps_f * res
+            let max: f32 = min + span_steps_f * res
+            let value: f32 = match std.prop.below(mut s, 5) {
+                0 => {
+                    // Exact grid point.
+                    let k = std.prop.below(mut s, span_steps + 1)
+                    let kf: f64 = float.from_int(k)
+                    float.narrow(float.widen(min) + kf * float.widen(res))
+                },
+                1 => {
+                    // Exact midpoint between two adjacent grid points.
+                    let k = std.prop.below(mut s, span_steps)
+                    let kf: f64 = float.from_int(k)
+                    float.narrow(float.widen(min) + (kf + 0.5) * float.widen(res))
+                },
+                2 => min,
+                3 => max,
+                _ => {
+                    // Random value strictly between grid points.
+                    let frac_num: f64 = float.from_int(std.prop.below(mut s, 1000001))
+                    let frac = frac_num / 1000000.0
+                    let v = float.narrow(
+                        float.widen(min) + frac * (float.widen(max) - float.widen(min)),
+                    )
+                    if float.lt(v, min) {
+                        min
+                    } else if float.gt(v, max) {
+                        max
+                    } else {
+                        v
+                    }
+                },
+            }
+            ExactGridCase(min, max, res, value)
+        },
+        fn(_v: ExactGridCase, mut out: String) {
+            string.push(mut out, "ExactGridCase")
+        },
+    )
 }
 
 /// Catches the exact-grid fast path in `write_float_spec` producing a different
@@ -1650,25 +1829,31 @@ fn law_float_spec_exact_grid_fast_path_matches_search() -> Result[(), ()] {
     //    must still match the 3-point search and stay within res / 2.
     let spec_half = result.unwrap(float_spec((-1.5 : f32), (1.5 : f32), (1.0 : f32)))
     let tiny_neg = float.from_bits32(0xA5000000u32) // -2^-53
-    if read_written_float_code(tiny_neg, spec_half) != oracle_encode_quant_search(tiny_neg,
-        spec_half) {
+    if read_written_float_code(tiny_neg, spec_half)
+        != oracle_encode_quant_search(tiny_neg, spec_half) {
         fail("half-step-around-zero grid disagreed with search oracle on tiny negative value")
     }
     // 3. Random exact power-of-2 grids and random values between grid points.
-    check_prop(400, exact_grid_case_gen(), fn(c: ExactGridCase) -> Result[(), String] {
-        let Ok(spec) = float_spec(c.min, c.max, c.res) else {
-            return Error(string.from("float_spec rejected valid exact power-of-2 grid"))
-        }
-        if !spec.exact_grid {
-            return Error(string.from("expected power-of-2 grid to enable exact_grid fast path"))
-        }
-        let got = read_written_float_code(c.value, spec)
-        let want = oracle_encode_quant_search(c.value, spec)
-        if got != want {
-            return Error(string.from("exact-grid fast path code differed from neighbour search"))
-        }
-        Ok(())
-    })
+    check_prop(
+        400,
+        exact_grid_case_gen(),
+        fn(c: ExactGridCase) -> Result[(), String] {
+            let Ok(spec) = float_spec(c.min, c.max, c.res) else {
+                return Error(string.from("float_spec rejected valid exact power-of-2 grid"))
+            }
+            if !spec.exact_grid {
+                return Error(string.from("expected power-of-2 grid to enable exact_grid fast path"))
+            }
+            let got = read_written_float_code(c.value, spec)
+            let want = oracle_encode_quant_search(c.value, spec)
+            if got != want {
+                return Error(string.from(
+                    "exact-grid fast path code differed from neighbour search",
+                ))
+            }
+            Ok(())
+        },
+    )
 }
 
 fn expect_cursor(input: Bytes, lo: u64, hi: u64) -> Cursor in input noalloc {
@@ -1701,14 +1886,18 @@ fn law_cursor_endian_words_and_atomic_short() -> Result[(), ()] {
             assert(position(be64) == 9)
         }
         assert(position(frame) == 9)
-        assert((take_be(mut frame) : Result[u8, Short]) == Error(
-            Short(at: 9, needed: 1, remaining: 0)))
+        assert(
+            (take_be(mut frame) : Result[u8, Short])
+                == Error(Short(at: 9, needed: 1, remaining: 0)),
+        )
         assert(position(frame) == 9)
         let mut le64 = expect_cursor(input, 1, 9)
         assert((take_le(mut le64) : Result[u64, Short]) == Ok(0xf6543210efcdab89u64))
         let mut be48 = expect_cursor(input, 1, 7)
-        assert((take_be(mut be48) : Result[u64, Short]) == Error(
-            Short(at: 1, needed: 8, remaining: 6)))
+        assert(
+            (take_be(mut be48) : Result[u64, Short])
+                == Error(Short(at: 1, needed: 8, remaining: 6)),
+        )
         {
             let Error(short_bytes) = take_bytes(mut be48, U64_MAX) else {
                 fail("slice past window admitted")
@@ -1797,8 +1986,11 @@ fn law_cursor_signed_twos_complement() -> Result[(), ()] {
     Ok(())
 }
 
-const CANONICAL_ULEB128: VarintPolicy = VarintPolicy(max_octets: 10, max_value: U64_MAX,
-    minimal: true)
+const CANONICAL_ULEB128: VarintPolicy = VarintPolicy(
+    max_octets: 10,
+    max_value: U64_MAX,
+    minimal: true,
+)
 
 fn check_uleb128_vector(value: u64, wire: Bytes) {
     let width = list.len(wire)
@@ -1855,9 +2047,13 @@ fn law_checked_uleb128_policy_and_atomic_refusals() -> Result[(), ()] {
         assert(take_uleb128(mut too_large, DWARF_ULEB128) == Error(ValueOverflow(10)))
         assert(position(too_large) == 1)
         let mut unterminated = expect_cursor(continuation, 1, 12)
-        assert(take_uleb128(mut unterminated,
-            VarintPolicy(max_octets: 11, max_value: U64_MAX, minimal: false)) == Error(
-            ValueOverflow(10)))
+        assert(
+            take_uleb128(
+                mut unterminated,
+                VarintPolicy(max_octets: 11, max_value: U64_MAX, minimal: false),
+            )
+                == Error(ValueOverflow(10)),
+        )
         assert(position(unterminated) == 1)
         let mut limited = expect_cursor(input, 1, 3)
         assert(take_uleb128(mut limited, one_octet) == Error(OctetLimit(1)))
@@ -1866,8 +2062,10 @@ fn law_checked_uleb128_policy_and_atomic_refusals() -> Result[(), ()] {
         assert(position(limited) == 1)
         assert(take_uleb128(mut limited, none) == Error(OctetLimit(1)))
         assert(position(limited) == 1)
-        assert(take_uleb128(mut limited, VarintPolicy(max_octets: 2, max_value: 128,
-            minimal: true)) == Ok(128))
+        assert(
+            take_uleb128(mut limited, VarintPolicy(max_octets: 2, max_value: 128, minimal: true))
+                == Ok(128),
+        )
         assert(position(limited) == 3)
         assert(uleb128_len(128, one_octet) == Error(WriteOctetLimit(2, 1)))
         assert(put_uleb128(mut output, 128, one_octet) == Error(WriteOctetLimit(2, 1)))
@@ -1892,7 +2090,10 @@ fn law_bounded_queue_matches_fifo_through_compaction() -> Result[(), ()] {
         fail("impossible storage request admitted")
     }
     // A feed is followed by a consume. Retry the unaccepted suffix on the next feed.
-    let schedule: Inline[(u64, u64), 12] = [
+    let schedule: Inline[
+        (u64, u64),
+        12,
+    ] = [
         (4, 2),
         (2, 0),
         (3, 0),
@@ -1925,8 +2126,10 @@ fn law_bounded_queue_matches_fifo_through_compaction() -> Result[(), ()] {
             written += accepted
             assert(list.compare_bytes(unread(q), list.slice(source, read, written)) == Equal)
             if count > written - read {
-                assert(consume(mut q, count) == Error(RangeError(lo: 0, hi: count, length: written -
-                    read)))
+                assert(
+                    consume(mut q, count)
+                        == Error(RangeError(lo: 0, hi: count, length: written - read)),
+                )
             } else {
                 assert(consume(mut q, count) == Ok(()))
                 read += count
