@@ -1,10 +1,11 @@
 pkg_v1.Package(
     name: "hirsel.ai/bitpack",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.5.0",
     description: Some(
         "Bit-level wire packer, symbol models, bounded integers, byte-aligned cursors, LEB128/zig-zag varints, quantized floats, smallest-three quaternions, and baseline deltas, and bounded byte queues.",
     ),
+    topics: Some(["binary", "bitpack", "wire", "varint", "serialization"]),
     charge: ChargeV1,
     sources: [
         ("error.hirsel", "bitpack"),
