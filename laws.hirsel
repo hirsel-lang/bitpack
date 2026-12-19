@@ -2142,3 +2142,61 @@ fn law_bounded_queue_matches_fifo_through_compaction() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn rolling_rejects_invalid_shapes_and_codes() -> Result[(), ()] {
+    let invalid: List[
+        (u32, u32),
+    ] = [(0u32, 1u32), (9, 1), (2, 0), (3, 22), (1, 65), (8, 4294967295)]
+    for (bits, count) in invalid {
+        let Error(InvalidBitCount) = rolling_key(bits, count) else {
+            fail("accepted invalid window")
+        }
+    }
+    let shape = result.unwrap(rolling_key(2, 3))
+    assert(pack_window(shape, [1, 2]) == Error(InvalidRange))
+    assert(pack_window(shape, [1, 2, 3, 0]) == Error(InvalidRange))
+    assert(pack_window(shape, [1, 4, 3]) == Error(OutOfRange))
+    assert(push_symbol(shape, 64, 0) == Error(OutOfRange))
+    assert(push_symbol(shape, 0, 4) == Error(OutOfRange))
+    Ok(())
+}
+
+@test
+fn rolling_full_words_and_code_order() -> Result[(), ()] {
+    let octets = result.unwrap(rolling_key(8, 8))
+    assert(mask(octets) == U64_MAX)
+    assert(pack_window(octets, [1, 2, 3, 4, 5, 6, 7, 255]) == Ok(0x01020304050607ffu64))
+    assert(push_symbol(octets, 0xff02030405060708u64, 9) == Ok(0x0203040506070809u64))
+    let bits = result.unwrap(rolling_key(1, 64))
+    assert(mask(bits) == U64_MAX && push_symbol(bits, U64_MAX, 0) == Ok(U64_MAX - 1))
+    Ok(())
+}
+
+@test
+fn rolling_matches_fresh_radix_expansion_at_every_width() -> Result[(), ()] {
+    for bits in 1u32 .. 9 {
+        let radix = 1u64 << int.widen(bits)
+        let mut codes: Bytes = list.new()
+        for i in 0u64 .. 96 {
+            list.push(mut codes, int.narrow((i * 73 + 17) % radix))
+        }
+        for count in 1u32 .. 64 / bits + 1 {
+            let shape = result.unwrap(rolling_key(bits, count))
+            let n: u64 = int.widen(count)
+            let mut key = 0u64
+            for end in 1u64 .. list.len(codes) + 1 {
+                key = result.unwrap(push_symbol(shape, key, codes[end - 1]))
+                if end >= n {
+                    let window = list.slice(codes, end - n, end)
+                    let mut expected = 0u64
+                    for code in window {
+                        expected = expected * radix + int.widen(code)
+                    }
+                    assert(key == expected && pack_window(shape, window) == Ok(expected))
+                }
+            }
+        }
+    }
+    Ok(())
+}
