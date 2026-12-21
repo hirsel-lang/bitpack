@@ -148,10 +148,8 @@ fn law_bit_stream_round_trip() -> Result[(), ()] {
             if list.len(data) != (expected_bits + 7) / 8 {
                 return Error(string.from("finish byte length mismatch"))
             }
-            let Ok(r0) = reader_bits(data, expected_bits) else {
-                return Error(string.from("reader_bits rejected valid length"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(data, expected_bits)
+                ?=> |_| string.from("reader_bits rejected valid length")
             for op in ops {
                 let got = if op.bits <= 32 {
                     match read_bits(mut r, op.bits) {
@@ -332,10 +330,8 @@ fn law_bounded_int_exact_bits_and_refusals() -> Result[(), ()] {
                 ))
             }
             let data = finish(take w)
-            let Ok(r0) = reader_bits(data, int.widen(expected_bits)) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(data, int.widen(expected_bits))
+                ?=> |_| string.from("reader_bits failed")
             match read_int(mut r, c.min, c.max) {
                 Ok(got) => if got != c.value {
                     return Error(string.from("read_int round-trip mismatch"))
@@ -377,10 +373,8 @@ fn law_bounded_int_exact_bits_and_refusals() -> Result[(), ()] {
                 return Error(string.from("write_uint used wrong bit count"))
             }
             let data = finish(take w)
-            let Ok(r0) = reader_bits(data, int.widen(expected_bits)) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(data, int.widen(expected_bits))
+                ?=> |_| string.from("reader_bits failed")
             match read_uint(mut r, c.min, c.max) {
                 Ok(got) => if got != c.value {
                     return Error(string.from("read_uint round-trip mismatch"))
@@ -519,10 +513,7 @@ fn law_aligned_forms_and_byte_cursors() -> Result[(), ()] {
             }
             let total = bits_written(w)
             let data = finish(take w)
-            let Ok(r0) = reader_bits(data, total) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(data, total) ?=> |_| string.from("reader_bits failed")
             if read_bits(mut r, c.prefix_bits) != Ok(c.prefix_val) {
                 return Error(string.from("prefix mismatch"))
             }
@@ -766,10 +757,7 @@ fn law_varint_dwarf5_and_zigzag() -> Result[(), ()] {
                 ))
             }
             let data = finish(take w)
-            let Ok(r0) = reader_bits(data, total) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(data, total) ?=> |_| string.from("reader_bits failed")
             if read_bits(mut r, c.prefix_bits) != Ok(0)
                 || read_uleb128(mut r) != Ok(c.u)
                 || read_sleb128(mut r) != Ok(c.s)
@@ -908,10 +896,7 @@ fn law_quantized_float_error_and_refusals() -> Result[(), ()] {
                 return Error(string.from("write_float_spec wrote wrong bit count"))
             }
             let data = finish(take w)
-            let Ok(r0) = reader_bits(data, w_bits) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(data, w_bits) ?=> |_| string.from("reader_bits failed")
             let Ok(decoded) = read_float_spec(mut r, spec) else {
                 return Error(string.from("read_float_spec failed"))
             }
@@ -1054,10 +1039,8 @@ fn law_quaternion_smallest_three_bounds() -> Result[(), ()] {
                 return Error(string.from("write_quat wrote wrong bit count"))
             }
             let data = finish(take w)
-            let Ok(r0) = reader_bits(data, int.widen(want_bits)) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(data, int.widen(want_bits))
+                ?=> |_| string.from("reader_bits failed")
             let Ok(dec) = read_quat(mut r, c.bits) else {
                 return Error(string.from("read_quat failed"))
             }
@@ -1191,10 +1174,7 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
         fail("unchanged baseline float + quat must use exactly 2 bits total")
     }
     let fraw = finish(take wf)
-    let Ok(rf0) = reader_bits(fraw, 2) else {
-        fail("reader_bits failed")
-    }
-    let mut rf = rf0
+    let mut rf = result.unwrap(reader_bits(fraw, 2))
     let Ok(
         f_got,
     ) = read_baseline_float(mut rf, (3.25 : f32), (0.0 : f32), (10.0 : f32), (0.01 : f32)) else {
@@ -1220,10 +1200,7 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
                 return Error(string.from("unchanged write_baseline_int did not use 1 bit"))
             }
             let bdata = finish(take wb)
-            let Ok(rb0) = reader_bits(bdata, b_bits) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut rb = rb0
+            let mut rb = reader_bits(bdata, b_bits) ?=> |_| string.from("reader_bits failed")
             if read_baseline_int(mut rb, c.baseline, c.min, c.max) != Ok(c.value) {
                 return Error(string.from("read_baseline_int mismatch"))
             }
@@ -1256,10 +1233,7 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
                 }
             }
             let ddata = finish(take wd)
-            let Ok(rd0) = reader_bits(ddata, d_bits) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut rd = rd0
+            let mut rd = reader_bits(ddata, d_bits) ?=> |_| string.from("reader_bits failed")
             if read_delta_int(mut rd, c.baseline, c.min, c.max, c.small_bits) != Ok(c.value) {
                 return Error(string.from("read_delta_int round-trip mismatch"))
             }
@@ -1273,10 +1247,7 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
             }
             let du_bits = bits_written(wdu)
             let dudata = finish(take wdu)
-            let Ok(rdu0) = reader_bits(dudata, du_bits) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut rdu = rdu0
+            let mut rdu = reader_bits(dudata, du_bits) ?=> |_| string.from("reader_bits failed")
             if read_delta_uint(mut rdu, ubase, 0, range, c.small_bits) != Ok(uval) {
                 return Error(string.from("read_delta_uint round-trip mismatch"))
             }
@@ -1361,10 +1332,7 @@ fn law_symbol_model_round_trip_and_refusals() -> Result[(), ()] {
                 return Error(string.from("write_symbol wrote wrong bit count"))
             }
             let data = finish(take w)
-            let Ok(r0) = reader_bits(data, w_bits) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(data, w_bits) ?=> |_| string.from("reader_bits failed")
             if read_symbol(mut r, m) != Ok(c.value) {
                 return Error(string.from("read_symbol round-trip mismatch"))
             }
@@ -1466,10 +1434,8 @@ fn law_truncation_every_bit_position_refused() -> Result[(), ()] {
             let total = bits_written(w)
             let full = finish(take w)
             // Full stream must succeed.
-            let Ok(r_full0) = reader_bits(full, total) else {
-                return Error(string.from("reader_bits failed on full stream"))
-            }
-            let mut r_full = r_full0
+            let mut r_full = reader_bits(full, total)
+                ?=> |_| string.from("reader_bits failed on full stream")
             if read_packet(mut r_full, list.len(p.raw)) != Ok(()) {
                 return Error(string.from("read_packet failed on full stream"))
             }
@@ -1479,10 +1445,8 @@ fn law_truncation_every_bit_position_refused() -> Result[(), ()] {
             // untouched, so any read needing a bit >= cut MUST fail with Truncated!
             for cut in 0u64 .. total {
                 let cut_bytes = truncate_bytes_for_bits(full, cut)
-                let Ok(rc0) = reader_bits(cut_bytes, cut) else {
-                    return Error(string.from("reader_bits failed on cut"))
-                }
-                let mut rc = rc0
+                let mut rc = reader_bits(cut_bytes, cut)
+                    ?=> |_| string.from("reader_bits failed on cut")
                 if read_packet(mut rc, list.len(p.raw)) != Error(Truncated) {
                     return Error(string.from("truncated bit stream was not refused with Truncated"))
                 }
@@ -1615,10 +1579,8 @@ fn law_writer_reset_zero_alloc_and_parity() -> Result[(), ()] {
                 return Error(string.from("reset writer bytes diverged from fresh writer"))
             }
             // Reader reset clears cursor and latched failure, then re-reads identically.
-            let Ok(r0) = reader_bits(reused_bytes, reused_bits) else {
-                return Error(string.from("reader_bits failed"))
-            }
-            let mut r = r0
+            let mut r = reader_bits(reused_bytes, reused_bits)
+                ?=> |_| string.from("reader_bits failed")
             let _ = read_bits(mut r, 3)
             // Force a latched Truncated failure by reading past total_bits.
             while !is_failed(r) {
@@ -1878,10 +1840,7 @@ fn law_cursor_endian_words_and_atomic_short() -> Result[(), ()] {
         assert(past_end == RangeError(lo: 0, hi: U64_MAX, length: 10))
         let mut frame = expect_cursor(input, 1, 9)
         {
-            let Ok(window) = subreader(mut frame, 8) else {
-                fail("valid subreader refused")
-            }
-            let mut be64 = window
+            let mut be64 = result.unwrap(subreader(mut frame, 8))
             assert((take_be(mut be64) : Result[u64, Short]) == Ok(0x89abcdef103254f6u64))
             assert(position(be64) == 9)
         }
@@ -1914,10 +1873,7 @@ fn law_cursor_endian_words_and_atomic_short() -> Result[(), ()] {
         assert(take_u48_be(mut be48) == Ok(0x89abcdef1032u64))
         assert(position(be48) == 7)
         let mut outer = expect_cursor(input, 1, 7)
-        let Ok(child) = subreader(mut outer, 2) else {
-            fail("valid child window refused")
-        }
-        let mut inner = child
+        let mut inner = result.unwrap(subreader(mut outer, 2))
         assert(take_u24_be(mut inner) == Error(Short(at: 1, needed: 3, remaining: 2)))
         assert(take_u24_le(mut inner) == Error(Short(at: 1, needed: 3, remaining: 2)))
         assert(take_u48_be(mut inner) == Error(Short(at: 1, needed: 6, remaining: 2)))

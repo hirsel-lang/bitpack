@@ -23,7 +23,11 @@ pkg_v1.Package(
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "bitpack")],
+        sources: [
+            ("laws.hirsel", "bitpack"),
+            ("upstream_leb128.hirsel", "bitpack"),
+            ("upstream_leb128_laws.hirsel", "bitpack"),
+        ],
         root_limit: Some(67108864),
         grants: [],
         runs: [],

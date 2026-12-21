@@ -1,0 +1,171 @@
+type Verdict = Checked | Refused | Skipped
+
+fn truncated(input: Bytes, offset: u64) -> bool {
+    let n = list.len(input)
+    offset == n && (n == 0 || input[n - 1] >= 0x80u8)
+}
+
+fn ulebs_agree(
+    input: Bytes,
+    want: Result[u64, Error],
+    cursor_want: Result[u64, VarintError],
+) -> bool {
+    let mut r = reader(input)
+    let mut br = byte_reader(input)
+    let mut c = result.unwrap(cursor(input, 0, list.len(input)))
+    let got = read_uleb128(mut r)
+    let got_br = br_read_uleb128(mut br)
+    let got_c = take_uleb128(mut c, DWARF_ULEB128)
+    if got != want || got_br != want || got_c != cursor_want {
+        return false
+    }
+    // A decode that stops early leaves an octet behind; a refusal keeps the cursor still.
+    match want {
+        Ok(
+            _,
+        ) => read_u8(mut r) == Error(Truncated)
+            && br_remaining(br) == 0
+            && position(c) == list.len(input),
+        Error(_) => position(c) == 0,
+    }
+}
+
+fn slebs_agree(input: Bytes, want: Result[i64, Error]) -> bool {
+    let mut r = reader(input)
+    let mut br = byte_reader(input)
+    if read_sleb128(mut r) != want || br_read_sleb128(mut br) != want {
+        return false
+    }
+    match want {
+        Ok(_) => br_remaining(br) == 0,
+        Error(_) => true,
+    }
+}
+
+fn uleb_encodings(v: u64) -> Result[Bytes, String] {
+    let mut w = writer()
+    write_uleb128(mut w, v)
+    let bits = finish(take w)
+    let mut bw = byte_writer()
+    bw_put_uleb128(mut bw, v)
+    let octets = bw_finish(take bw)
+    let mut within: Bytes = list.with_capacity(10)
+    if put_uleb128(mut within, v, DWARF_ULEB128) != Ok(()) {
+        return Error(string.from("put_uleb128 refused a 64-bit value"))
+    }
+    if bits != octets || within != octets || uleb128_len(v, DWARF_ULEB128) != Ok(list.len(octets)) {
+        return Error(string.from("ULEB128 writers or length disagree"))
+    }
+    Ok(octets)
+}
+
+fn sleb_encodings(v: i64) -> Result[Bytes, String] {
+    let mut w = writer()
+    write_sleb128(mut w, v)
+    let bits = finish(take w)
+    let mut bw = byte_writer()
+    bw_put_sleb128(mut bw, v)
+    let octets = bw_finish(take bw)
+    if bits != octets || sleb128_len(v) != list.len(octets) {
+        return Error(string.from("SLEB128 writers or length disagree"))
+    }
+    Ok(octets)
+}
+
+fn llvm_row(row: LlvmRow) -> Result[Verdict, String] {
+    let n = list.len(row.input)
+    let ok = match row.kind {
+        // DWARF_ULEB128 and the SLEB128 readers stop at 10 octets; LLVM admits
+        // zero or sign extension past bit 63.
+        DecodeU(v) => if n > 10 {
+            return if ulebs_agree(row.input, Error(Overflow), Error(ValueOverflow(9))) {
+                Ok(Refused)
+            } else {
+                Error(string.from("11-octet ULEB128 admitted"))
+            }
+        } else {
+            ulebs_agree(row.input, Ok(v), Ok(v))
+        },
+        DecodeS(v) => if n > 10 {
+            return if slebs_agree(row.input, Error(Overflow)) {
+                Ok(Refused)
+            } else {
+                Error(string.from("11-octet SLEB128 admitted"))
+            }
+        } else {
+            slebs_agree(row.input, Ok(v))
+        },
+        // Hirsel reports an over-long refusal at the 10th octet, where LLVM's
+        // decoder has already lost bit 64.
+        InvalidU(at) => if truncated(row.input, at) {
+            ulebs_agree(row.input, Error(Truncated), Error(MissingOctet(at)))
+        } else {
+            ulebs_agree(
+                row.input,
+                Error(Overflow),
+                Error(ValueOverflow(
+                    if at > 9 {
+                        9
+                    } else {
+                        at
+                    },
+                )),
+            )
+        },
+        InvalidS(at) => slebs_agree(
+            row.input,
+            if truncated(row.input, at) {
+                Error(Truncated)
+            } else {
+                Error(Overflow)
+            },
+        ),
+        // Writers emit only the minimal form; there is no padding argument.
+        EncodeU(v, pad) => if pad > 0 {
+            return Ok(Skipped)
+        } else {
+            uleb_encodings(v)? == row.input
+        },
+        EncodeS(v, pad) => if pad > 0 {
+            return Ok(Skipped)
+        } else {
+            sleb_encodings(v)? == row.input
+        },
+        SizeU(v, size) => list.len(uleb_encodings(v)?) == size,
+        SizeS(v, size) => list.len(sleb_encodings(v)?) == size,
+        // Each read returns its own Result; there is no shared error slot to clear.
+        ErrorReset(_) => return Ok(Skipped),
+        // Bytes always carry their length; there is no unbounded pointer read.
+        NullBuffer => return Ok(Skipped),
+    }
+    if ok {
+        Ok(Checked)
+    } else {
+        Error(string.from("mismatch"))
+    }
+}
+
+@test
+fn llvm_leb128_test_rows() -> Result[(), String] {
+    let mut checked = 0u64
+    let mut refused = 0u64
+    let mut skipped = 0u64
+    for row in llvm_leb128_rows() {
+        match llvm_row(row) {
+            Ok(Checked) => {
+                checked += 1
+            },
+            Ok(Refused) => {
+                refused += 1
+            },
+            Ok(Skipped) => {
+                skipped += 1
+            },
+            Error(why) => return Error("LEB128Test.cpp:\(row.line) \(row.test): \(why)"),
+        }
+    }
+    if (checked, refused, skipped) != (217u64, 5u64, 19u64) {
+        return Error("rows checked/refused/skipped \(checked)/\(refused)/\(skipped), want 217/5/19")
+    }
+    Ok(())
+}
