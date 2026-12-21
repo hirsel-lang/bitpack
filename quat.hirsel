@@ -113,8 +113,16 @@ fn max4(a: f64, b: f64, c: f64, d: f64) -> f64 noalloc {
     }
 }
 
-fn candidate_error(a0: f64, b0: f64, c0: f64, d0: f64, qa: u32, qb: u32, qc: u32, max_q_f: f64) ->
-    f64 noalloc {
+fn candidate_error(
+    a0: f64,
+    b0: f64,
+    c0: f64,
+    d0: f64,
+    qa: u32,
+    qb: u32,
+    qc: u32,
+    max_q_f: f64,
+) -> f64 noalloc {
     let va = dequant_comp(qa, max_q_f)
     let vb = dequant_comp(qb, max_q_f)
     let vc = dequant_comp(qc, max_q_f)

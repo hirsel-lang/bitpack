@@ -53,8 +53,11 @@ pub type VarintWriteError: key =
     | WriteValueLimit(u64)
     | OutputShort(u64, u64)
 
-const DWARF_ULEB128: VarintPolicy = VarintPolicy(max_octets: 10, max_value: 0xFFFFFFFFFFFFFFFFu64,
-    minimal: false)
+const DWARF_ULEB128: VarintPolicy = VarintPolicy(
+    max_octets: 10,
+    max_value: 0xFFFFFFFFFFFFFFFFu64,
+    minimal: false,
+)
 
 /// Canonical encoded length, provided it fits both policy limits.
 pub fn uleb128_len(value: u64, policy: VarintPolicy) -> Result[u64, VarintWriteError] noalloc {
@@ -81,8 +84,11 @@ fn uleb128_octet(mut value: u64) -> u8 noalloc {
 
 /// Appends canonical ULEB128 within the output's spare capacity.
 /// A refusal leaves the output unchanged. OutputShort carries needed and spare bytes.
-pub fn put_uleb128(mut out: Bytes, value: u64, policy: VarintPolicy) -> Result[(),
-    VarintWriteError] noalloc {
+pub fn put_uleb128(
+    mut out: Bytes,
+    value: u64,
+    policy: VarintPolicy,
+) -> Result[(), VarintWriteError] noalloc {
     let n = uleb128_len(value, policy)?
     let available = list.capacity(out) - list.len(out)
     if n > available {
@@ -96,8 +102,11 @@ pub fn put_uleb128(mut out: Bytes, value: u64, policy: VarintPolicy) -> Result[(
     Ok(())
 }
 
-fn decode_uleb128(next: scoped fn(u64) -> Option[u8] noalloc, start: u64, policy: VarintPolicy) ->
-    Result[(u64, u64), VarintError] noalloc {
+fn decode_uleb128(
+    next: scoped fn(u64) -> Option[u8] noalloc,
+    start: u64,
+    policy: VarintPolicy,
+) -> Result[(u64, u64), VarintError] noalloc {
     let limit: u64 = int.widen(policy.max_octets)
     let mut value: u64 = 0
     for i in 0u64 .. limit {
@@ -125,13 +134,17 @@ fn decode_uleb128(next: scoped fn(u64) -> Option[u8] noalloc, start: u64, policy
 
 /// Reads unsigned LEB128 within the cursor window. A refusal leaves its position unchanged.
 pub fn take_uleb128(mut r: Cursor, policy: VarintPolicy) -> Result[u64, VarintError] noalloc {
-    let (value, end) = decode_uleb128(scoped fn(at: u64) -> Option[u8] noalloc {
-        if at < r.end {
-            Some(r.data[at])
-        } else {
-            None
-        }
-    }, r.pos, policy)?
+    let (value, end) = decode_uleb128(
+        scoped fn(at: u64) -> Option[u8] noalloc {
+            if at < r.end {
+                Some(r.data[at])
+            } else {
+                None
+            }
+        },
+        r.pos,
+        policy,
+    )?
     r.pos = end
     Ok(value)
 }
@@ -147,12 +160,16 @@ pub fn write_uleb128(mut w: Writer, value: u64) {
 /// Reads an unsigned 64-bit integer in DWARF 5 §7.6 ULEB128 format.
 /// Refuses past-end reads with `Truncated` and values exceeding 64 bits with `Overflow`.
 pub fn read_uleb128(mut r: Reader) -> Result[u64, Error] noalloc {
-    let decoded = decode_uleb128(scoped fn(_at: u64) -> Option[u8] noalloc {
-        match read_u8(mut r) {
-            Ok(byte) => Some(byte),
-            Error(_) => None,
-        }
-    }, 0, DWARF_ULEB128)
+    let decoded = decode_uleb128(
+        scoped fn(_at: u64) -> Option[u8] noalloc {
+            match read_u8(mut r) {
+                Ok(byte) => Some(byte),
+                Error(_) => None,
+            }
+        },
+        0,
+        DWARF_ULEB128,
+    )
     match decoded {
         Ok((value, _)) => Ok(value),
         Error(MissingOctet(_)) => Error(Truncated),
@@ -230,12 +247,16 @@ pub fn bw_put_uleb128(mut w: ByteWriter, value: u64) {
 
 /// Reads a DWARF 5 §7.6 ULEB128 unsigned integer from `ByteReader`.
 pub fn br_read_uleb128(mut r: ByteReader) -> Result[u64, Error] noalloc {
-    let decoded = decode_uleb128(scoped fn(_at: u64) -> Option[u8] noalloc {
-        match br_read_u8(mut r) {
-            Ok(byte) => Some(byte),
-            Error(_) => None,
-        }
-    }, 0, DWARF_ULEB128)
+    let decoded = decode_uleb128(
+        scoped fn(_at: u64) -> Option[u8] noalloc {
+            match br_read_u8(mut r) {
+                Ok(byte) => Some(byte),
+                Error(_) => None,
+            }
+        },
+        0,
+        DWARF_ULEB128,
+    )
     match decoded {
         Ok((value, _)) => Ok(value),
         Error(MissingOctet(_)) => Error(Truncated),

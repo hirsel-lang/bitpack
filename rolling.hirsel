@@ -1,0 +1,48 @@
+/// Validated shape for a fixed-size window of byte-sized symbol codes.
+pub opaque type RollingKey {
+    bits: u32,
+    symbols: u64,
+    limit: u64,
+    window_mask: u64,
+}
+
+/// Each symbol occupies 1 to 8 bits. The entire window must fit in one word.
+pub fn rolling_key(bits: u32, symbols: u32) -> Result[RollingKey, Error] noalloc {
+    if bits == 0 || bits > 8 || symbols == 0 || symbols > 64 / bits {
+        return Error(InvalidBitCount)
+    }
+    let shift: u64 = int.widen(64u32 - bits * symbols)
+    Ok(RollingKey(
+        bits,
+        symbols: int.widen(symbols),
+        limit: 1u64 << int.widen(bits),
+        window_mask: 0xffffffffffffffffu64 >> shift,
+    ))
+}
+
+/// Low bits occupied by a full window, including all 64 bits for a full word.
+pub fn mask(shape: RollingKey) -> u64 noalloc {
+    shape.window_mask
+}
+
+/// Drop the oldest code and append a new low-order code. Zero seeds a
+/// zero-padded window. Reject stray bits in either input.
+pub fn push_symbol(shape: RollingKey, key: u64, symbol: u8) -> Result[u64, Error] noalloc {
+    let code: u64 = int.widen(symbol)
+    if code >= shape.limit || key > shape.window_mask {
+        return Error(OutOfRange)
+    }
+    Ok((int.wrapping_shl(key, shape.bits) | code) & shape.window_mask)
+}
+
+/// Pack exactly one window in input order, oldest code most significant.
+pub fn pack_window(shape: RollingKey, codes: Bytes) -> Result[u64, Error] noalloc {
+    if list.len(codes) != shape.symbols {
+        return Error(InvalidRange)
+    }
+    let mut key = 0u64
+    for code in codes {
+        key = push_symbol(shape, key, code)?
+    }
+    Ok(key)
+}

@@ -1,3 +1,9 @@
+//! Bit-level and byte-aligned wire packing with explicit bounds.
+//!
+//! Provides bit streams (`Writer`, `reader`, `write_bits`), bounded integers,
+//! symbol models, byte-aligned cursors, LEB128/zig-zag varints, quantized floats,
+//! smallest-three quaternions, baseline deltas, and bounded byte queues.
+
 /// Refusal reasons returned by bit-level and byte-aligned packing operations.
 pub type Error: key + send + shareable =
     Truncated

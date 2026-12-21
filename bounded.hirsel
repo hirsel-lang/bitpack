@@ -17,8 +17,13 @@ pub fn read_bool(mut r: Reader) -> Result[bool, Error] noalloc {
 
 /// Writes a signed integer in `[min, max]` under field kind `id`.
 /// Refuses `min > max` with `InvalidRange` and `value < min || value > max` with `OutOfRange`.
-pub fn write_int_model(mut w: Writer, value: i64, min: i64, max: i64, id: u32) -> Result[(),
-    Error] {
+pub fn write_int_model(
+    mut w: Writer,
+    value: i64,
+    min: i64,
+    max: i64,
+    id: u32,
+) -> Result[(), Error] {
     if min > max {
         return Error(InvalidRange)
     }
@@ -59,8 +64,13 @@ pub fn read_int(mut r: Reader, min: i64, max: i64) -> Result[i64, Error] noalloc
 }
 
 /// Writes an unsigned integer in `[min, max]` under field kind `id`.
-pub fn write_uint_model(mut w: Writer, value: u64, min: u64, max: u64, id: u32) -> Result[(),
-    Error] {
+pub fn write_uint_model(
+    mut w: Writer,
+    value: u64,
+    min: u64,
+    max: u64,
+    id: u32,
+) -> Result[(), Error] {
     if min > max {
         return Error(InvalidRange)
     }

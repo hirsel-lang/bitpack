@@ -108,8 +108,8 @@ pub fn float_spec_model(id: u32, min: f32, max: f32, res: f32) -> Result[FloatSp
         steps_raw
     }
     let actual_step = span64 / float.from_int(steps)
-    let exact_grid = is_exact_grid(min64, actual_step, max_ulp) && !zero_is_midpoint(min64, max64,
-        actual_step)
+    let exact_grid = is_exact_grid(min64, actual_step, max_ulp)
+        && !zero_is_midpoint(min64, max64, actual_step)
     Ok(FloatSpec(min, max, res, min64, span64, sym: model(id, steps), exact_grid))
 }
 

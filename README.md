@@ -27,6 +27,15 @@ let rot = bitpack.read_quat(mut r, 10)?
 let hp = bitpack.read_delta_int(mut r, 100, 0, 10000, 4)?
 ```
 
+## Rolling symbol keys
+
+Use `rolling_key(bits, symbols)?` for 1–8 bits per code and up to 64 bits
+per window. `pack_window(shape, codes)?` takes exactly one window. The oldest
+code occupies the high end of `mask(shape)`. For example, codes 1, 2, 3 at
+two bits each pack to 27. `push_symbol(shape, 27, 0)?` yields 44 (2, 3, 0).
+A zero seed gives left padding. Out-of-alphabet codes and keys with bits
+outside the mask return `OutOfRange`. These helpers allocate nothing.
+
 ## Bounded byte parsing
 
 Open a borrowed window with `cursor(input, lo, hi)`. Its positions and errors use
