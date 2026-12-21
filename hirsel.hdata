@@ -27,6 +27,7 @@ pkg_v1.Package(
             ("laws.hirsel", "bitpack"),
             ("upstream_leb128.hirsel", "bitpack"),
             ("upstream_leb128_laws.hirsel", "bitpack"),
+            ("borrowed_laws.hirsel", "bitpack"),
         ],
         root_limit: Some(67108864),
         grants: [],

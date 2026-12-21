@@ -17,6 +17,8 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
       checks: hirsel pack . --frozen -o bitpack.hpkg
-      floors: '{".": 20}'
+      floors: '{".": 22}'
       required: |-
-        hirsel.ai/bitpack@1/upstream_leb128_laws/llvm_leb128_test_rows
+        hirsel.ai/bitpack@1/bitpack/llvm_leb128_test_rows
+        hirsel.ai/bitpack@1/bitpack/law_writers_on_a_buffer_keep_the_prefix_and_append_a_fresh_stream
+        hirsel.ai/bitpack@1/bitpack/law_read_bytes_view_reads_and_refuses_as_read_bytes

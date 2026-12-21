@@ -1,0 +1,178 @@
+// The writers that append onto a caller's buffer and the zero-copy byte view. The references
+// are the README contract: `writer_on(p)` and `byte_writer_on(p)` keep the prefix `p` and append
+// exactly what a fresh writer would produce, and `read_bytes_view` reads the same bytes, leaves
+// the reader in the same place and refuses the same way as the copying `read_bytes`.
+
+type Prefixed {
+    prefix: Bytes,
+    ops: List[BitOp],
+    payload: Bytes,
+    split: u64
+}
+
+fn prefixed_gen() -> std.prop.Gen[Prefixed] {
+    std.prop.map(
+        std.prop.triple(std.prop.bytes_of(0, 9), bit_ops_gen(), std.prop.bytes_of(0, 12)),
+        fn(x: (Bytes, List[BitOp], Bytes)) -> Prefixed {
+            let (prefix, ops, payload) = clone(x)
+            let split = list.len(ops) / 2
+            Prefixed(prefix, ops, payload, split)
+        },
+    )
+}
+
+// The ops, with `payload` written as bytes after the first `split` of them.
+fn write_all(mut w: Writer, c: Prefixed) -> Result[(), String] {
+    let mut i: u64 = 0
+    for op in c.ops {
+        if i == c.split {
+            write_bytes(mut w, c.payload)
+        }
+        if write_bits64(mut w, op.value, op.bits) != Ok(()) {
+            return Error(string.from("a bit write inside its width was refused"))
+        }
+        i += 1
+    }
+    if i <= c.split {
+        write_bytes(mut w, c.payload)
+    }
+    Ok(())
+}
+
+fn put_all(mut w: ByteWriter, c: Prefixed) {
+    for op in c.ops {
+        bw_put_u64_le(mut w, op.value)
+    }
+    bw_put_bytes(mut w, c.payload)
+    let _ = bw_put_u24_le(mut w, 0xABCDEFu32)
+}
+
+fn joined(a: Bytes, b: Bytes) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, a)
+    list.append(mut out, b)
+    out
+}
+
+/// Catches a writer on a borrowed buffer that drops, overwrites or re-pads the caller's prefix,
+/// or that counts the prefix in `bits_written` or `bw_len` alignment.
+@test
+fn law_writers_on_a_buffer_keep_the_prefix_and_append_a_fresh_stream() -> Result[(), ()] {
+    check_prop(
+        300,
+        prefixed_gen(),
+        fn(c: Prefixed) -> Result[(), String] {
+            let mut fresh = writer()
+            write_all(mut fresh, c)?
+            let mut on = writer_on(clone(c.prefix))
+            write_all(mut on, c)?
+            if bits_written(on) != bits_written(fresh) {
+                return Error(string.from("writer_on counted the prefix in bits_written"))
+            }
+            let want = joined(c.prefix, finish(take fresh))
+            if list.compare_bytes(finish(take on), want) != Equal {
+                return Error(string.from("writer_on output is not prefix ++ a fresh writer's"))
+            }
+            let mut bfresh = byte_writer()
+            put_all(mut bfresh, c)
+            let mut bon = byte_writer_on(clone(c.prefix))
+            put_all(mut bon, c)
+            if bw_len(bon) != list.len(c.prefix) + bw_len(bfresh) {
+                return Error(string.from("byte_writer_on length is not prefix + fresh"))
+            }
+            let bwant = joined(c.prefix, bw_finish(take bfresh))
+            if list.compare_bytes(bw_finish(take bon), bwant) != Equal {
+                return Error(string.from("byte_writer_on output is not prefix ++ a fresh writer's"))
+            }
+            Ok(())
+        },
+    )
+}
+
+type Viewed {
+    data: Bytes,
+    skip: u32,
+    len: u64,
+    after: u32
+}
+
+fn viewed_gen() -> std.prop.Gen[Viewed] {
+    std.prop.make(
+        fn(mut s: std.prop.Source) -> Viewed {
+            let n = std.prop.below(mut s, 24)
+            let mut data: Bytes = list.new()
+            let zeros = std.prop.below(mut s, 2) == 0
+            let mut i: u64 = 0
+            while i < n {
+                // Half the streams are mostly zero bits, so the padding a skip leaves is often
+                // zero and the view succeeds; the rest exercise the NonZeroPadding refusal.
+                let b: u8 = if zeros && std.prop.below(mut s, 4) != 0 {
+                    0
+                } else {
+                    int.truncate(std.prop.below(mut s, 256))
+                }
+                list.push(mut data, b)
+                i += 1
+            }
+            let skip: u32 = int.narrow(std.prop.below(mut s, 33))
+            let len = std.prop.below(mut s, n + 3)
+            let after: u32 = int.narrow(std.prop.below(mut s, 17))
+            Viewed(data, skip, len, after)
+        },
+        fn(v: Viewed, mut out: String) {
+            string.push(
+                mut out, "\(list.len(v.data)) bytes, skip \(v.skip), len \(v.len), then \(v.after)",
+            )
+        },
+    )
+}
+
+/// Catches a view that reads from the wrong offset, skips the alignment padding check,
+/// misses the Truncated refusal, or leaves the reader's position or failed flag different
+/// from the copying read.
+@test
+fn law_read_bytes_view_reads_and_refuses_as_read_bytes() -> Result[(), ()] {
+    check_prop(
+        400,
+        viewed_gen(),
+        fn(v: Viewed) -> Result[(), String] {
+            let mut copied = reader(v.data)
+            let mut viewing = reader(v.data)
+            let a = read_bits(mut copied, v.skip)
+            let b = read_bits(mut viewing, v.skip)
+            if a != b {
+                return Error(string.from("twin readers disagree before the view"))
+            }
+            let want = read_bytes(mut copied, v.len)
+            match read_bytes_view(mut viewing, v.len) {
+                Ok(got) => match want {
+                    Ok(w) => {
+                        if list.compare_bytes(got, w) != Equal {
+                            return Error(string.from("the view's bytes differ from read_bytes"))
+                        }
+                    },
+                    Error(
+                        _,
+                    ) => return Error(string.from("the view succeeded where read_bytes refused")),
+                },
+                Error(e) => match want {
+                    Ok(
+                        _,
+                    ) => return Error(string.from("the view refused where read_bytes succeeded")),
+                    Error(e2) => {
+                        if e != e2 {
+                            return Error(string.from("the view refused with another error"))
+                        }
+                    },
+                },
+            }
+            if bits_read(copied) != bits_read(viewing) || is_failed(copied) != is_failed(viewing) {
+                return Error(string.from("the view left the reader elsewhere than read_bytes"))
+            }
+            if read_bits(mut copied, v.after) != read_bits(mut viewing, v.after) {
+                return Error(string.from("the read after the view differs from after read_bytes"))
+            }
+            Ok(())
+        },
+    )
+}

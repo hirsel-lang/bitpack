@@ -69,6 +69,7 @@ bytes only when the accepted prefix needs reclaimed tail space.
 - `quat.hirsel` — Smallest-three `Quat` packing (`write_quat`/`read_quat`) with per-component and unit-length error `<= step`.
 - `delta.hirsel` — 1-bit changed/unchanged baseline flags and tiered small-delta bounded integers.
 - `laws.hirsel` — `std.prop` property laws covering round trips, bit-width oracle, quantization error, quaternion accuracy, baseline savings, and bit-granular truncation.
+- `borrowed_laws.hirsel` — `writer_on` and `byte_writer_on` keep the caller's prefix and append exactly a fresh writer's output; `read_bytes_view` reads, refuses and leaves the reader exactly as `read_bytes` does.
 
 ## License
 
