@@ -19,6 +19,25 @@ jobs:
       checks: hirsel pack . --frozen -o bitpack.hpkg
       floors: '{".": 22}'
       required: |-
-        hirsel.ai/bitpack@1/bitpack/llvm_leb128_test_rows
-        hirsel.ai/bitpack@1/bitpack/law_writers_on_a_buffer_keep_the_prefix_and_append_a_fresh_stream
+        hirsel.ai/bitpack@1/bitpack/law_aligned_forms_and_byte_cursors
+        hirsel.ai/bitpack@1/bitpack/law_baseline_delta_savings_and_round_trip
+        hirsel.ai/bitpack@1/bitpack/law_bit_stream_round_trip
+        hirsel.ai/bitpack@1/bitpack/law_bounded_int_exact_bits_and_refusals
+        hirsel.ai/bitpack@1/bitpack/law_bounded_queue_matches_fifo_through_compaction
+        hirsel.ai/bitpack@1/bitpack/law_checked_uleb128_policy_and_atomic_refusals
+        hirsel.ai/bitpack@1/bitpack/law_checked_uleb128_vectors_and_truncated_frames
+        hirsel.ai/bitpack@1/bitpack/law_cursor_endian_words_and_atomic_short
+        hirsel.ai/bitpack@1/bitpack/law_cursor_signed_twos_complement
+        hirsel.ai/bitpack@1/bitpack/law_float_spec_exact_grid_fast_path_matches_search
+        hirsel.ai/bitpack@1/bitpack/law_quantized_float_error_and_refusals
+        hirsel.ai/bitpack@1/bitpack/law_quaternion_smallest_three_bounds
         hirsel.ai/bitpack@1/bitpack/law_read_bytes_view_reads_and_refuses_as_read_bytes
+        hirsel.ai/bitpack@1/bitpack/law_symbol_model_round_trip_and_refusals
+        hirsel.ai/bitpack@1/bitpack/law_truncation_every_bit_position_refused
+        hirsel.ai/bitpack@1/bitpack/law_varint_dwarf5_and_zigzag
+        hirsel.ai/bitpack@1/bitpack/law_writer_reset_zero_alloc_and_parity
+        hirsel.ai/bitpack@1/bitpack/law_writers_on_a_buffer_keep_the_prefix_and_append_a_fresh_stream
+        hirsel.ai/bitpack@1/bitpack/llvm_leb128_test_rows
+        hirsel.ai/bitpack@1/bitpack/rolling_full_words_and_code_order
+        hirsel.ai/bitpack@1/bitpack/rolling_matches_fresh_radix_expansion_at_every_width
+        hirsel.ai/bitpack@1/bitpack/rolling_rejects_invalid_shapes_and_codes
