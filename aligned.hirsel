@@ -56,9 +56,6 @@ pub fn read_bytes_into(mut r: Reader, len: u64, mut out: Bytes) -> Result[(), Er
         list.append(mut out, list.slice(r.data, cur, cur + len))
     }
     r.bit_pos += len * 8
-    r.byte_pos = cur + len
-    r.scratch = 0
-    r.scratch_bits = 0
     Ok(())
 }
 
@@ -72,9 +69,6 @@ pub fn read_bytes_view(mut r: Reader, len: u64) -> Result[View[Bytes], Error] in
     }
     let cur = r.bit_pos / 8
     r.bit_pos += len * 8
-    r.byte_pos = cur + len
-    r.scratch = 0
-    r.scratch_bits = 0
     Ok(list.slice(r.data, cur, cur + len))
 }
 

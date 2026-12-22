@@ -151,30 +151,19 @@ pub fn finish(take w: Writer) -> Bytes {
 }
 
 /// Bit-level reader over a borrowed `Bytes` view.
-/// Reads 32-bit little-endian words via `list.word_le` into a 64-bit accumulator
-/// and refuses any read past the end with `Truncated`.
+/// Each read loads the little-endian word at the current bit and refuses to pass
+/// the end with `Truncated`.
 pub opaque scoped type Reader {
     data: View[Bytes],
     total_bits: u64,
     bit_pos: u64,
-    scratch: u64,
-    scratch_bits: u32,
-    byte_pos: u64,
     failed: bool
 }
 
 /// Creates a bit reader over all bytes of `data`.
 pub fn reader(data: Bytes) -> Reader in data noalloc {
     let n = list.len(data)
-    Reader(
-        data: view data,
-        total_bits: n * 8,
-        bit_pos: 0,
-        scratch: 0,
-        scratch_bits: 0,
-        byte_pos: 0,
-        failed: false,
-    )
+    Reader(data: view data, total_bits: n * 8, bit_pos: 0, failed: false)
 }
 
 /// Creates a bit reader limited to the first `bit_len` bits of `data`.
@@ -186,15 +175,7 @@ pub fn reader_bits(data: Bytes, bit_len: u64) -> Result[Reader, Error] in data n
     if whole > n || (rem != 0 && whole == n) {
         return Error(OutOfRange)
     }
-    Ok(Reader(
-        data: view data,
-        total_bits: bit_len,
-        bit_pos: 0,
-        scratch: 0,
-        scratch_bits: 0,
-        byte_pos: 0,
-        failed: false,
-    ))
+    Ok(Reader(data: view data, total_bits: bit_len, bit_pos: 0, failed: false))
 }
 
 /// Total number of bits consumed from this reader so far.
@@ -234,30 +215,16 @@ pub fn is_failed(r: Reader) -> bool noalloc {
 /// Resets the reader cursor back to bit 0 and clears any latched failure.
 pub fn reader_reset(mut r: Reader) noalloc {
     r.bit_pos = 0
-    r.scratch = 0
-    r.scratch_bits = 0
-    r.byte_pos = 0
     r.failed = false
 }
 
-fn refill(mut r: Reader) noalloc {
-    let n = list.len(r.data)
-    if r.scratch_bits <= 32 && r.byte_pos + 4 <= n {
-        let word: u32 = list.word_le(r.data, r.byte_pos)
-        let w64: u64 = int.widen(word)
-        let shift: u64 = int.widen(r.scratch_bits)
-        r.scratch |= w64 << shift
-        r.scratch_bits += 32
-        r.byte_pos += 4
-        return
+// The last bytes of `data` from `at`, low byte first, with zeros after them.
+fn last_bytes(data: Bytes, at: u64) -> u64 noalloc {
+    let mut word = 0u64
+    for i in at .. list.len(data) {
+        word |= int.widen(data[i]) << (8 * (i - at))
     }
-    while r.byte_pos < n && r.scratch_bits <= 56 {
-        let b64: u64 = int.widen(r.data[r.byte_pos])
-        let shift: u64 = int.widen(r.scratch_bits)
-        r.scratch |= b64 << shift
-        r.scratch_bits += 8
-        r.byte_pos += 1
-    }
+    word
 }
 
 /// Reads `bits` (`0..=32`) in little-endian bit order.
@@ -269,25 +236,18 @@ pub fn read_bits(mut r: Reader, bits: u32) -> Result[u32, Error] noalloc {
     if r.failed {
         return Error(Truncated)
     }
-    if bits == 0 {
-        return Ok(0u32)
-    }
     let need: u64 = int.widen(bits)
     if need > r.total_bits - r.bit_pos {
         r.failed = true
         return Error(Truncated)
     }
-    if r.scratch_bits < bits {
-        refill(mut r)
-    }
-    let mask: u64 = if bits == 32 {
-        0xFFFFFFFFu64
+    let at = r.bit_pos >> 3
+    let word: u64 = if at + 8 <= list.len(r.data) {
+        list.word_le(r.data, at)
     } else {
-        (1u64 << need) - 1
+        last_bytes(r.data, at)
     }
-    let out: u32 = int.truncate(r.scratch & mask)
-    r.scratch >>= need
-    r.scratch_bits -= bits
+    let out: u32 = int.truncate((word >> (r.bit_pos & 7)) & ((1u64 << need) - 1))
     r.bit_pos += need
     Ok(out)
 }
