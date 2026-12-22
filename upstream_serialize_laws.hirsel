@@ -1,0 +1,143 @@
+fn serialize_read(mut r: Reader, op: SerializeOp) -> Result[SerializeWant, Error] {
+    match op {
+        Bits(n) => Ok(Word(read_bits64(mut r, n)?)),
+        Flag => Ok(Word(
+            if read_bool(mut r)? {
+                1
+            } else {
+                0
+            },
+        )),
+        Raw(_, n) => Ok(Data(read_bytes(mut r, n)?)),
+        Pad(_) => {
+            read_align(mut r)?
+            Ok(Word(0))
+        },
+        Within(lo, hi) => Ok(Signed(read_int(mut r, lo, hi)?)),
+        Single => Ok(Word(int.widen(float.to_bits32(read_f32(mut r)?)))),
+        Double => Ok(Word(float.to_bits64(read_f64(mut r)?))),
+    }
+}
+
+fn serialize_write(mut w: Writer, op: SerializeOp, value: SerializeWant) -> Result[(), Error] {
+    match value {
+        Word(v) => match op {
+            Bits(n) => write_bits64(mut w, v, n),
+            Flag => Ok(write_bool(mut w, v != 0)),
+            Single => Ok(write_f32(mut w, float.from_bits32(int.truncate(v)))),
+            Double => Ok(write_f64(mut w, float.from_bits64(v))),
+            _ => Ok(write_align(mut w)),
+        },
+        Signed(v) => match op {
+            Within(lo, hi) => write_int(mut w, v, lo, hi),
+            _ => Error(InvalidRange),
+        },
+        Data(v) => Ok(write_bytes(mut w, v)),
+        _ => Error(InvalidRange),
+    }
+}
+
+fn serialize_row(row: SerializeRow) -> Result[bool, Error] {
+    let lead = match row.op {
+        Raw(n, _) => n,
+        Pad(n) => n,
+        _ => 0u32,
+    }
+    let mut r = reader(row.input)
+    let before = read_bits(mut r, lead)?
+    let got = serialize_read(mut r, row.op)
+    match got {
+        Error(e) => match row.want {
+            Refused(why) => Ok(e == why),
+            _ => Ok(false),
+        },
+        Ok(value) => {
+            let same = match value {
+                Word(v) => match row.want {
+                    Word(want) => v == want,
+                    // Raw float reads carry every bit pattern; upstream refuses these.
+                    NotFinite => return Ok(
+                        if list.len(row.input) == 4 {
+                            !is_finite_f32(float.from_bits32(int.truncate(v)))
+                        } else {
+                            !is_finite_f64(float.from_bits64(v))
+                        },
+                    ),
+                    _ => false,
+                },
+                Signed(v) => match row.want {
+                    Signed(want) => v == want,
+                    _ => false,
+                },
+                Data(v) => match row.want {
+                    Data(want) => v == want,
+                    _ => false,
+                },
+                _ => false,
+            }
+            if !same || bits_read(r) != row.consumed {
+                return Ok(false)
+            }
+            if !row.canonical {
+                return Ok(true)
+            }
+            let mut w = writer()
+            write_bits(mut w, before, lead)?
+            serialize_write(mut w, row.op, value)?
+            Ok(finish(take w) == row.input)
+        },
+    }
+}
+
+@test
+fn serialize_conformance_rows() -> Result[(), String] {
+    for row in serialize_rows() {
+        if serialize_row(row) != Ok(true) {
+            return Error("\(row.name)")
+        }
+    }
+    Ok(())
+}
+
+// protocolbuffers/protobuf@2c74169b34066ceb8ddb6b882fcb3fb32d737a55, BSD-3-Clause (NOTICES.md),
+// CodedOutputStreamTest.testEncodeZigZag and CodedInputStreamTest.testDecodeZigZag, 64-bit rows.
+@test
+fn protobuf_zigzag_rows() -> Result[(), String] {
+    let rows: List[
+        (i64, u64),
+    ] = [
+        (0, 0),
+        (-1, 1),
+        (1, 2),
+        (-2, 3),
+        (0x3FFFFFFF, 0x7FFFFFFE),
+        (-0x40000000, 0x7FFFFFFF),
+        (0x7FFFFFFF, 0xFFFFFFFE),
+        (-0x80000000, 0xFFFFFFFF),
+        (0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFE),
+        (-9223372036854775808, 0xFFFFFFFFFFFFFFFF),
+    ]
+    for (plain, coded) in rows {
+        if zigzag_encode(plain) != coded || zigzag_decode(coded) != plain {
+            return Error("\(plain)")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn byte_lengths_beyond_the_input_are_truncated() -> Result[(), String] {
+    let data: Bytes = [1, 2, 3]
+    let lengths: List[u64] = [4, 1 << 40, 0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF]
+    for n in lengths {
+        let mut r = reader(data)
+        if read_bytes(mut r, n) != Error(Truncated) {
+            return Error("read_bytes \(n)")
+        }
+        let mut br = byte_reader(data)
+        if br_read_bytes(mut br, n) != Error(Truncated) {
+            return Error("br_read_bytes \(n)")
+        }
+    }
+    Ok(())
+}

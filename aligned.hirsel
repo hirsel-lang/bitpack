@@ -38,7 +38,7 @@ pub fn write_bytes(mut w: Writer, data: Bytes) {
 
 /// Aligns to a byte boundary and reads `len` raw bytes into a new `Bytes`.
 pub fn read_bytes(mut r: Reader, len: u64) -> Result[Bytes, Error] {
-    let mut out: Bytes = list.with_capacity(len)
+    let mut out: Bytes = []
     read_bytes_into(mut r, len, mut out)?
     Ok(take out)
 }

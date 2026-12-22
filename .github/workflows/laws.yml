@@ -17,7 +17,7 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
     with:
       checks: hirsel pack . --frozen -o bitpack.hpkg
-      floors: '{".": 22}'
+      floors: '{".": 25}'
       required: |-
         hirsel.ai/bitpack@1/bitpack/law_aligned_forms_and_byte_cursors
         hirsel.ai/bitpack@1/bitpack/law_baseline_delta_savings_and_round_trip
@@ -41,3 +41,6 @@ jobs:
         hirsel.ai/bitpack@1/bitpack/rolling_full_words_and_code_order
         hirsel.ai/bitpack@1/bitpack/rolling_matches_fresh_radix_expansion_at_every_width
         hirsel.ai/bitpack@1/bitpack/rolling_rejects_invalid_shapes_and_codes
+        hirsel.ai/bitpack@1/bitpack/serialize_conformance_rows
+        hirsel.ai/bitpack@1/bitpack/protobuf_zigzag_rows
+        hirsel.ai/bitpack@1/bitpack/byte_lengths_beyond_the_input_are_truncated
