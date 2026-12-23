@@ -235,7 +235,6 @@ pub fn read_zigzag(mut r: Reader) -> Result[i64, Error] noalloc {
     Ok(zigzag_decode(z))
 }
 
-// --- ByteWriter / ByteReader varints ---
 /// Appends a DWARF 5 §7.6 ULEB128 unsigned integer to `ByteWriter`.
 pub fn bw_put_uleb128(mut w: ByteWriter, value: u64) {
     let n = uleb128_width(value)

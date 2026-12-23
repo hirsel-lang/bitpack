@@ -1,9 +1,3 @@
-// Symbol-level coding against a named field Model (MOONSHOT-ALGOS §A7).
-//
-// Each Model names a field kind (`id`) and its closed symbol alphabet `0..=max_symbol`.
-// The v1 backend maps each model to a fixed width of `bits_required(max_symbol)` bits.
-// A later rANS backend maps the same Model id to a frequency table without changing
-// any call site.
 /// Identifies a field kind and its valid unsigned symbol alphabet `0..=max_symbol`.
 pub opaque type Model: key + send + shareable {
     id: u32,

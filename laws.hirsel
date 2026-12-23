@@ -58,7 +58,6 @@ fn bytes_equal(a: Bytes, b: Bytes) -> bool {
     true
 }
 
-// --- Law 1: Bit stream round trip and 32-bit LE word layout ---
 type BitOp {
     bits: u32,
     value: u64
@@ -174,7 +173,6 @@ fn law_bit_stream_round_trip() -> Result[(), ()] {
     )
 }
 
-// --- Law 2: Bounded integers bit width oracle, round trip, and range refusals ---
 type IntCase {
     min: i64,
     max: i64,
@@ -386,7 +384,6 @@ fn law_bounded_int_exact_bits_and_refusals() -> Result[(), ()] {
     )
 }
 
-// --- Law 3: Byte-aligned forms and ByteWriter/ByteReader cursors ---
 type AlignedCase {
     prefix_bits: u32,
     prefix_val: u32,
@@ -611,7 +608,6 @@ fn law_aligned_forms_and_byte_cursors() -> Result[(), ()] {
     )
 }
 
-// --- Law 4: DWARF 5 §7.6 LEB128 and zig-zag varints ---
 type VarintCase {
     prefix_bits: u32,
     u: u64,
@@ -782,7 +778,6 @@ fn law_varint_dwarf5_and_zigzag() -> Result[(), ()] {
     )
 }
 
-// --- Law 5: Quantized floats error <= res / 2 and refusals ---
 type QuantCase {
     min: f32,
     max: f32,
@@ -920,7 +915,6 @@ fn law_quantized_float_error_and_refusals() -> Result[(), ()] {
     )
 }
 
-// --- Law 6: Smallest-three quaternions ---
 type QuatCase {
     q: Quat,
     bits: u32
@@ -1084,7 +1078,6 @@ fn law_quaternion_smallest_three_bounds() -> Result[(), ()] {
     )
 }
 
-// --- Law 7: Baseline deltas ---
 type DeltaCase {
     min: i64,
     max: i64,
@@ -1256,7 +1249,6 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
     )
 }
 
-// --- Law 9: Symbol model round trip and out-of-range refusal (§A7) ---
 type SymbolCase {
     id: u32,
     max_symbol: u64,
@@ -1341,7 +1333,6 @@ fn law_symbol_model_round_trip_and_refusals() -> Result[(), ()] {
     )
 }
 
-// --- Law 8: Truncation at EVERY bit position and EVERY byte position ---
 type StreamPacket {
     flag: bool,
     bounded: i64,
@@ -1523,7 +1514,6 @@ type SharedValueTypesProof: send + shareable {
     err: Error
 }
 
-// --- Law 10: Writer/Reader reset zero-alloc reuse and parity ---
 /// Catches `reset(mut w)` leaking prior scratch/buffer/bit-count state, dropping
 /// preallocated capacity so refilling allocates under `bound bytes 0`, or
 /// `reader_reset`/`bw_reset`/`br_reset` failing to restore cursor state or clear
@@ -1636,7 +1626,6 @@ fn law_writer_reset_zero_alloc_and_parity() -> Result[(), ()] {
     )
 }
 
-// --- Law 11: Exact-grid fast path matches 3-point f64 neighbour search oracle ---
 // Reference oracle: always runs the full 3-point f64 neighbour search.
 fn oracle_encode_quant_search(value: f32, spec: FloatSpec) -> Result[u64, Error] noalloc {
     if !is_finite_f32(value) {

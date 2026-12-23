@@ -202,7 +202,6 @@ pub fn read_f64(mut r: Reader) -> Result[f64, Error] noalloc {
     Ok(float.from_bits64(bits))
 }
 
-// --- Standalone byte-aligned cursors ---
 /// Byte-aligned writer appending little-endian integers, raw bytes, and varints into `Bytes`.
 pub opaque type ByteWriter: send {
     buf: Bytes
