@@ -1953,6 +1953,11 @@ fn check_uleb128_vector(value: u64, wire: Bytes) {
             let mut partial = expect_cursor(output, 1, end)
             assert(take_uleb128(mut partial, CANONICAL_ULEB128) == Error(MissingOctet(end)))
             assert(position(partial) == 1)
+            let mut br = byte_reader(list.slice(output, 0, end))
+            assert(br_skip(mut br, 1) == Ok(()))
+            assert(br_read_uleb128(mut br) == Error(Truncated))
+            assert(br_is_failed(br) && br_pos(br) == end)
+            assert(br_read_uleb128(mut br) == Error(Truncated) && br_pos(br) == end)
         }
     }
     let Ok(()) = zero else {
@@ -2000,6 +2005,11 @@ fn law_checked_uleb128_policy_and_atomic_refusals() -> Result[(), ()] {
                 == Error(ValueOverflow(10)),
         )
         assert(position(unterminated) == 1)
+        let mut br = byte_reader(continuation)
+        assert(br_skip(mut br, 1) == Ok(()))
+        assert(br_read_uleb128(mut br) == Error(Overflow))
+        assert(br_is_failed(br) && br_pos(br) == 11)
+        assert(br_read_uleb128(mut br) == Error(Truncated) && br_pos(br) == 11)
         let mut limited = expect_cursor(input, 1, 3)
         assert(take_uleb128(mut limited, one_octet) == Error(OctetLimit(1)))
         assert(position(limited) == 1)
