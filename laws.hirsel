@@ -384,6 +384,23 @@ fn law_bounded_int_exact_bits_and_refusals() -> Result[(), ()] {
     )
 }
 
+// The bits a float keeps: every NaN becomes the canonical one (SEM-2 of the language spec).
+fn kept_f32_bits(bits: u32) -> u32 {
+    if (bits & 0x7FFFFFFFu32) > 0x7F800000u32 {
+        0x7FC00000u32
+    } else {
+        bits
+    }
+}
+
+fn kept_f64_bits(bits: u64) -> u64 {
+    if (bits & 0x7FFFFFFFFFFFFFFFu64) > 0x7FF0000000000000u64 {
+        0x7FF8000000000000u64
+    } else {
+        bits
+    }
+}
+
 type AlignedCase {
     prefix_bits: u32,
     prefix_val: u32,
@@ -537,8 +554,8 @@ fn law_aligned_forms_and_byte_cursors() -> Result[(), ()] {
             let Ok(got_f64) = read_f64(mut r) else {
                 return Error(string.from("read_f64 failed"))
             }
-            if float.to_bits32(got_f32) != c.v_f32_bits
-                || float.to_bits64(got_f64) != c.v_f64_bits {
+            if float.to_bits32(got_f32) != kept_f32_bits(c.v_f32_bits)
+                || float.to_bits64(got_f64) != kept_f64_bits(c.v_f64_bits) {
                 return Error(string.from("raw float bit pattern mismatch"))
             }
             if read_bits(mut r, c.tail_bits) != Ok(c.tail_val) {
@@ -598,8 +615,8 @@ fn law_aligned_forms_and_byte_cursors() -> Result[(), ()] {
             let Ok(bf64) = br_read_f64_le(mut br) else {
                 return Error(string.from("br_read_f64_le failed"))
             }
-            if float.to_bits32(bf32) != c.v_f32_bits
-                || float.to_bits64(bf64) != c.v_f64_bits
+            if float.to_bits32(bf32) != kept_f32_bits(c.v_f32_bits)
+                || float.to_bits64(bf64) != kept_f64_bits(c.v_f64_bits)
                 || br_remaining(br) != 0 {
                 return Error(string.from("ByteReader float or remaining mismatch"))
             }
