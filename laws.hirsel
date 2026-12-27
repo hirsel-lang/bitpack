@@ -1013,7 +1013,18 @@ fn law_quaternion_smallest_three_bounds() -> Result[(), ()] {
     let mut rc = reader(corrupt)
     match read_quat(mut rc, 10) {
         Error(OutOfRange) => (),
-        _ => fail("read_quat failed to refuse corrupt sum_sq > 1.0 payload"),
+        Ok(..)
+            | Error(
+                bitpack.Truncated
+                    | bitpack.NonZeroPadding
+                    | bitpack.OutOfRange
+                    | bitpack.InvalidRange
+                    | bitpack.NonFinite
+                    | bitpack.InvalidResolution
+                    | bitpack.InvalidBitCount
+                    | bitpack.Overflow
+                    | bitpack.ZeroQuaternion,
+            ) => fail("read_quat failed to refuse corrupt sum_sq > 1.0 payload"),
     }
     check_prop(
         300,

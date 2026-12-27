@@ -26,14 +26,19 @@ fn serialize_write(mut w: Writer, op: SerializeOp, value: SerializeWant) -> Resu
             Flag => Ok(write_bool(mut w, v != 0)),
             Single => Ok(write_f32(mut w, float.from_bits32(int.truncate(v)))),
             Double => Ok(write_f64(mut w, float.from_bits64(v))),
-            _ => Ok(write_align(mut w)),
+            bitpack.Raw(..) | bitpack.Pad(..) | bitpack.Within(..) => Ok(write_align(mut w)),
         },
         Signed(v) => match op {
             Within(lo, hi) => write_int(mut w, v, lo, hi),
-            _ => Error(InvalidRange),
+            bitpack.Bits(..)
+                | bitpack.Flag
+                | bitpack.Raw(..)
+                | bitpack.Pad(..)
+                | bitpack.Single
+                | bitpack.Double => Error(InvalidRange),
         },
         Data(v) => Ok(write_bytes(mut w, v)),
-        _ => Error(InvalidRange),
+        bitpack.Refused(..) | bitpack.NotFinite => Error(InvalidRange),
     }
 }
 
@@ -41,7 +46,11 @@ fn serialize_row(row: SerializeRow) -> Result[bool, Error] {
     let lead = match row.op {
         Raw(n, _) => n,
         Pad(n) => n,
-        _ => 0u32,
+        bitpack.Bits(..)
+            | bitpack.Flag
+            | bitpack.Within(..)
+            | bitpack.Single
+            | bitpack.Double => 0u32,
     }
     let mut r = reader(row.input)
     let before = read_bits(mut r, lead)?
@@ -49,7 +58,10 @@ fn serialize_row(row: SerializeRow) -> Result[bool, Error] {
     match got {
         Error(e) => match row.want {
             Refused(why) => Ok(e == why),
-            _ => Ok(false),
+            bitpack.Word(..)
+                | bitpack.Signed(..)
+                | bitpack.Data(..)
+                | bitpack.NotFinite => Ok(false),
         },
         Ok(value) => {
             let same = match value {
@@ -63,17 +75,23 @@ fn serialize_row(row: SerializeRow) -> Result[bool, Error] {
                             !is_finite_f64(float.from_bits64(v))
                         },
                     ),
-                    _ => false,
+                    bitpack.Signed(..) | bitpack.Data(..) | bitpack.Refused(..) => false,
                 },
                 Signed(v) => match row.want {
                     Signed(want) => v == want,
-                    _ => false,
+                    bitpack.Word(..)
+                        | bitpack.Data(..)
+                        | bitpack.Refused(..)
+                        | bitpack.NotFinite => false,
                 },
                 Data(v) => match row.want {
                     Data(want) => v == want,
-                    _ => false,
+                    bitpack.Word(..)
+                        | bitpack.Signed(..)
+                        | bitpack.Refused(..)
+                        | bitpack.NotFinite => false,
                 },
-                _ => false,
+                bitpack.Refused(..) | bitpack.NotFinite => false,
             }
             if !same || bits_read(r) != row.consumed {
                 return Ok(false)
