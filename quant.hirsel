@@ -9,7 +9,7 @@ const MAX_QUANT_STEPS: f64 = 4294967295.0
 pub opaque type FloatSpec: send + shareable {
     min: f32,
     max: f32,
-    res: f32,
+    steps_f: f64,
     min64: f64,
     span64: f64,
     sym: Model,
@@ -70,7 +70,15 @@ pub fn float_spec_model(id: u32, min: f32, max: f32, res: f32) -> Result[FloatSp
         return Error(InvalidRange)
     }
     if float.eq(span64, 0.0) {
-        return Ok(FloatSpec(min, max, res, min64, span64: 0.0, sym: model(id, 0), exact_grid: true))
+        return Ok(FloatSpec(
+            min,
+            max,
+            steps_f: 0.0,
+            min64,
+            span64: 0.0,
+            sym: model(id, 0),
+            exact_grid: true,
+        ))
     }
     let abs_min = float.abs(min)
     let abs_max = float.abs(max)
@@ -94,11 +102,11 @@ pub fn float_spec_model(id: u32, min: f32, max: f32, res: f32) -> Result[FloatSp
     } else {
         res64 * 0.5
     }
-    let steps_f = float.ceil(span64 / eff_res)
-    if !is_finite_f64(steps_f) || float.gt(steps_f, MAX_QUANT_STEPS) {
+    let adjusted = float.ceil(span64 / eff_res)
+    if !is_finite_f64(adjusted) || float.gt(adjusted, MAX_QUANT_STEPS) {
         return Error(InvalidResolution)
     }
-    let steps_res: Result[u64, FloatError] = float.to_int(steps_f)
+    let steps_res: Result[u64, FloatError] = float.to_int(adjusted)
     let Ok(steps_raw) = steps_res else {
         return Error(InvalidResolution)
     }
@@ -107,10 +115,11 @@ pub fn float_spec_model(id: u32, min: f32, max: f32, res: f32) -> Result[FloatSp
     } else {
         steps_raw
     }
-    let actual_step = span64 / float.from_int(steps)
+    let steps_f: f64 = float.from_int(steps)
+    let actual_step = span64 / steps_f
     let exact_grid = is_exact_grid(min64, actual_step, max_ulp)
         && !zero_is_midpoint(min64, max64, actual_step)
-    Ok(FloatSpec(min, max, res, min64, span64, sym: model(id, steps), exact_grid))
+    Ok(FloatSpec(min, max, steps_f, min64, span64, sym: model(id, steps), exact_grid))
 }
 
 /// Validates `(min, max, res)` and derives the step count and wire width (model id 0).
@@ -134,7 +143,10 @@ pub fn float_spec_steps(spec: FloatSpec) -> u64 noalloc {
 }
 
 fn decode_quant_f32(spec: FloatSpec, q: u64) -> f32 noalloc {
-    let steps = model_max(spec.sym)
+    quant_point(spec, q, model_max(spec.sym))
+}
+
+fn quant_point(spec: FloatSpec, q: u64, steps: u64) -> f32 noalloc {
     if q == 0 {
         return spec.min
     }
@@ -142,8 +154,7 @@ fn decode_quant_f32(spec: FloatSpec, q: u64) -> f32 noalloc {
         return spec.max
     }
     let q_f: f64 = float.from_int(q)
-    let steps_f: f64 = float.from_int(steps)
-    let t = q_f / steps_f
+    let t = q_f / spec.steps_f
     let decoded64 = spec.min64 + t * spec.span64
     float.narrow(decoded64)
 }
@@ -161,31 +172,21 @@ fn encode_quant_code(value: f32, spec: FloatSpec) -> Result[u64, Error] noalloc 
     }
     let val64 = float.widen(value)
     let norm = (val64 - spec.min64) / spec.span64
-    let scaled = norm * float.from_int(steps)
-    let rounded = float.floor(scaled + 0.5)
-    let mut est: u64 = if float.lt(rounded, 0.0) {
-        0
-    } else if float.gt(rounded, float.from_int(steps)) {
-        steps
-    } else {
-        let conv: Result[u64, FloatError] = float.to_int(rounded)
-        match conv {
-            Ok(v) => v,
-            Error(_) => steps,
-        }
-    }
-    if est > steps {
-        est = steps
+    let scaled = norm * spec.steps_f
+    let conv: Result[u64, FloatError] = float.to_int(scaled + 0.5)
+    let est = match conv {
+        Ok(v) => v,
+        Error(_) => steps,
     }
     if spec.exact_grid {
         return Ok(est)
     }
     // Check est and its immediate neighbors so f32 narrowing picks the closest grid point.
     let mut best_q = est
-    let mut best_err = float.abs(float.widen(decode_quant_f32(spec, est)) - val64)
+    let mut best_err = float.abs(float.widen(quant_point(spec, est, steps)) - val64)
     if est > 0 {
         let prev_q = est - 1
-        let prev_err = float.abs(float.widen(decode_quant_f32(spec, prev_q)) - val64)
+        let prev_err = float.abs(float.widen(quant_point(spec, prev_q, steps)) - val64)
         if float.lt(prev_err, best_err) {
             best_q = prev_q
             best_err = prev_err
@@ -193,7 +194,7 @@ fn encode_quant_code(value: f32, spec: FloatSpec) -> Result[u64, Error] noalloc 
     }
     if est < steps {
         let next_q = est + 1
-        let next_err = float.abs(float.widen(decode_quant_f32(spec, next_q)) - val64)
+        let next_err = float.abs(float.widen(quant_point(spec, next_q, steps)) - val64)
         if float.lt(next_err, best_err) {
             best_q = next_q
         }
