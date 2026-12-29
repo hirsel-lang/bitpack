@@ -1976,6 +1976,24 @@ const CANONICAL_ULEB128: VarintPolicy = VarintPolicy(
     minimal: true,
 )
 
+@test
+fn law_sleb128_short_and_overflow_stop_at_the_offending_byte() -> Result[(), ()] {
+    let packet = b"\x01\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02\x03"
+    for end in 1u64 .. 11 {
+        let mut r = byte_reader(list.slice(packet, 0, end))
+        assert(br_read_sleb128(mut r) == Ok(1))
+        assert(br_read_sleb128(mut r) == Error(Truncated))
+        assert(br_is_failed(r) && br_pos(r) == end)
+        assert(br_read_sleb128(mut r) == Error(Truncated) && br_pos(r) == end)
+    }
+    let mut r = byte_reader(packet)
+    assert(br_read_sleb128(mut r) == Ok(1))
+    assert(br_read_sleb128(mut r) == Error(Overflow))
+    assert(br_is_failed(r) && br_pos(r) == 11)
+    assert(br_read_sleb128(mut r) == Error(Truncated) && br_pos(r) == 11)
+    Ok(())
+}
+
 fn check_uleb128_vector(value: u64, wire: Bytes) {
     let width = list.len(wire)
     let mut output: Bytes = list.with_capacity(width + 1)

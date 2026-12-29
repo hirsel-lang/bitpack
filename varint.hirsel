@@ -261,9 +261,18 @@ pub fn bw_put_sleb128(mut w: ByteWriter, value: i64) {
 
 /// Reads a DWARF 5 §7.6 SLEB128 signed integer from `ByteReader`.
 pub fn br_read_sleb128(mut r: ByteReader) -> Result[i64, Error] noalloc {
+    if r.failed {
+        return Error(Truncated)
+    }
     let mut result: u64 = 0
     for i in 0u64 .. 10 {
-        let byte = br_read_u8(mut r)?
+        let at = r.cursor.pos
+        if at >= r.cursor.end {
+            r.failed = true
+            return Error(Truncated)
+        }
+        let byte = r.cursor.data[at]
+        r.cursor.pos = at + 1
         let shift = i * 7
         if i == 9 {
             if byte != 0x00u8 && byte != 0x7Fu8 {
