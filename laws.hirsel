@@ -1003,6 +1003,17 @@ fn quat_case_gen() -> std.prop.Gen[QuatCase] {
     )
 }
 
+@test
+fn law_quaternion_corner_keeps_first_minimum() -> Result[(), ()] {
+    let q = quat(0.500435, 0.500435, 0.500435, -0.49869)
+    let mut w = writer()
+    let _ = result.unwrap(write_quat(mut w, q, 10))
+    if finish(take w) != b"\xa4\xad\xf6\x25" {
+        fail("drop x and choose (873, 874, 151), the first of two equal minima")
+    }
+    Ok(())
+}
+
 /// Catches quaternion dropped-index permutation errors, wrong sign restoration,
 /// per-component error exceeding one quantization step, non-unit output length,
 /// or accepting zero/NaN/corrupt quaternions.
