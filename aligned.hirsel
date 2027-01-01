@@ -14,14 +14,14 @@ pub fn write_align(mut w: Writer) {
 /// Skips to the next byte boundary and verifies that every padding bit is zero.
 /// Refuses past-end reads with `Truncated` and non-zero padding with `NonZeroPadding`.
 pub fn read_align(mut r: Reader) -> Result[(), Error] noalloc {
-    if r.failed {
+    if r.cursor.failed {
         return Error(Truncated)
     }
     let pad = reader_align_bits(r)
     if pad > 0 {
         let bits = read_bits(mut r, pad)?
         if bits != 0 {
-            r.failed = true
+            r.cursor.failed = true
             return Error(NonZeroPadding)
         }
     }
@@ -46,29 +46,29 @@ pub fn read_bytes(mut r: Reader, len: u64) -> Result[Bytes, Error] {
 /// Aligns to a byte boundary and appends `len` raw bytes into `out`.
 pub fn read_bytes_into(mut r: Reader, len: u64, mut out: Bytes) -> Result[(), Error] {
     read_align(mut r)?
-    let rem_bytes = (r.total_bits - r.bit_pos) / 8
+    let rem_bytes = (r.cursor.total_bits - r.cursor.bit_pos) / 8
     if len > rem_bytes {
-        r.failed = true
+        r.cursor.failed = true
         return Error(Truncated)
     }
-    let cur = r.bit_pos / 8
+    let cur = r.cursor.bit_pos / 8
     if len > 0 {
         list.append(mut out, list.slice(r.data, cur, cur + len))
     }
-    r.bit_pos += len * 8
+    r.cursor.bit_pos += len * 8
     Ok(())
 }
 
 /// Aligns to a byte boundary and returns a zero-copy view of the next `len` bytes.
 pub fn read_bytes_view(mut r: Reader, len: u64) -> Result[View[Bytes], Error] in r noalloc {
     read_align(mut r)?
-    let rem_bytes = (r.total_bits - r.bit_pos) / 8
+    let rem_bytes = (r.cursor.total_bits - r.cursor.bit_pos) / 8
     if len > rem_bytes {
-        r.failed = true
+        r.cursor.failed = true
         return Error(Truncated)
     }
-    let cur = r.bit_pos / 8
-    r.bit_pos += len * 8
+    let cur = r.cursor.bit_pos / 8
+    r.cursor.bit_pos += len * 8
     Ok(list.slice(r.data, cur, cur + len))
 }
 

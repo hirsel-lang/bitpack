@@ -11,8 +11,26 @@ pub fn write_bool(mut w: Writer, value: bool) {
 
 /// Reads a boolean from 1 bit. Refuses past-end reads with `Truncated`.
 pub fn read_bool(mut r: Reader) -> Result[bool, Error] noalloc {
-    let bit = read_bits(mut r, 1)?
-    Ok(bit != 0)
+    read_flag(r.data, mut r.cursor)
+}
+
+fn read_flag(data: Bytes, mut c: BitCursor) -> Result[bool, Error] noalloc {
+    if c.failed || c.bit_pos == c.total_bits {
+        c.failed = true
+        return Error(Truncated)
+    }
+    let bit = c.bit_pos
+    c.bit_pos += 1
+    Ok((data[bit >> 3] & (1u8 << int.truncate(bit & 7))) != 0)
+}
+
+// Flipping the sign bit preserves signed order and distances in unsigned arithmetic.
+fn ordered_int(value: i64) -> u64 noalloc {
+    int.truncate(value) ^ (1u64 << 63)
+}
+
+fn signed_int(value: u64) -> i64 noalloc {
+    int.truncate(value ^ (1u64 << 63))
 }
 
 /// Writes a signed integer in `[min, max]` under field kind `id`.
@@ -24,30 +42,23 @@ pub fn write_int_model(
     max: i64,
     id: u32,
 ) -> Result[(), Error] {
-    if min > max {
-        return Error(InvalidRange)
-    }
-    if value < min || value > max {
-        return Error(OutOfRange)
-    }
-    let umin: u64 = int.truncate(min)
-    let umax: u64 = int.truncate(max)
-    let range = int.wrapping_sub(umax, umin)
-    let offset = int.wrapping_sub(int.truncate(value), umin)
-    write_symbol(mut w, offset, model(id, range))
+    write_uint_model(mut w, ordered_int(value), ordered_int(min), ordered_int(max), id)
 }
 
 /// Reads a signed integer in `[min, max]` under field kind `id`.
 pub fn read_int_model(mut r: Reader, min: i64, max: i64, id: u32) -> Result[i64, Error] noalloc {
-    if min > max {
-        return Error(InvalidRange)
-    }
-    let umin: u64 = int.truncate(min)
-    let umax: u64 = int.truncate(max)
-    let range = int.wrapping_sub(umax, umin)
-    let offset = read_symbol(mut r, model(id, range))?
-    let decoded: i64 = int.truncate(int.wrapping_add(umin, offset))
-    Ok(decoded)
+    read_int_field(r.data, mut r.cursor, min, max, id)
+}
+
+fn read_int_field(
+    data: Bytes,
+    mut c: BitCursor,
+    min: i64,
+    max: i64,
+    id: u32,
+) -> Result[i64, Error] noalloc {
+    let value = read_uint_field(data, mut c, ordered_int(min), ordered_int(max), id)?
+    Ok(signed_int(value))
 }
 
 /// Writes a signed integer in `[min, max]` using `bits_required(max - min)` bits.
@@ -60,7 +71,7 @@ pub fn write_int(mut w: Writer, value: i64, min: i64, max: i64) -> Result[(), Er
 /// Refuses `min > max` with `InvalidRange`, past-end reads with `Truncated`,
 /// and decoded offsets above `max - min` with `OutOfRange`.
 pub fn read_int(mut r: Reader, min: i64, max: i64) -> Result[i64, Error] noalloc {
-    read_int_model(mut r, min, max, 0)
+    read_int_field(r.data, mut r.cursor, min, max, 0)
 }
 
 /// Writes an unsigned integer in `[min, max]` under field kind `id`.
@@ -82,10 +93,20 @@ pub fn write_uint_model(
 
 /// Reads an unsigned integer in `[min, max]` under field kind `id`.
 pub fn read_uint_model(mut r: Reader, min: u64, max: u64, id: u32) -> Result[u64, Error] noalloc {
+    read_uint_field(r.data, mut r.cursor, min, max, id)
+}
+
+fn read_uint_field(
+    data: Bytes,
+    mut c: BitCursor,
+    min: u64,
+    max: u64,
+    id: u32,
+) -> Result[u64, Error] noalloc {
     if min > max {
         return Error(InvalidRange)
     }
-    let offset = read_symbol(mut r, model(id, max - min))?
+    let offset = read_code(data, mut c, model(id, max - min))?
     Ok(min + offset)
 }
 
@@ -99,5 +120,5 @@ pub fn write_uint(mut w: Writer, value: u64, min: u64, max: u64) -> Result[(), E
 /// Refuses `min > max` with `InvalidRange`, past-end reads with `Truncated`,
 /// and decoded offsets above `max - min` with `OutOfRange`.
 pub fn read_uint(mut r: Reader, min: u64, max: u64) -> Result[u64, Error] noalloc {
-    read_uint_model(mut r, min, max, 0)
+    read_uint_field(r.data, mut r.cursor, min, max, 0)
 }

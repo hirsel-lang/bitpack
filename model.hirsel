@@ -47,24 +47,22 @@ pub fn write_symbol(mut w: Writer, value: u64, m: Model) -> Result[(), Error] {
     if value > m.max_symbol {
         return Error(OutOfRange)
     }
-    if m.bits == 0 {
-        return Ok(())
+    if m.bits != 0 {
+        write_field(mut w, value, m.bits)
     }
-    write_bits64(mut w, value, m.bits)
+    Ok(())
 }
 
 /// Reads a symbol under `m`. Refuses past-end reads with `Truncated` and decoded
 /// symbols above `model_max(m)` with `OutOfRange`.
 pub fn read_symbol(mut r: Reader, m: Model) -> Result[u64, Error] noalloc {
-    if r.failed {
-        return Error(Truncated)
-    }
-    if m.bits == 0 {
-        return Ok(0u64)
-    }
-    let value = read_bits64(mut r, m.bits)?
+    read_code(r.data, mut r.cursor, m)
+}
+
+fn read_code(data: Bytes, mut c: BitCursor, m: Model) -> Result[u64, Error] noalloc {
+    let value = read_field(data, mut c, m.bits)?
     if value > m.max_symbol {
-        r.failed = true
+        c.failed = true
         return Error(OutOfRange)
     }
     Ok(value)

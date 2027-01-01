@@ -17,15 +17,11 @@ fn oracle_bits_required(range: u64) -> u32 {
     k
 }
 
-fn check_prop[T](
-    cases: u64,
-    take g: std.prop.Gen[T],
-    take law: own fn(T) -> Result[(), String],
-) -> Result[(), ()] {
+fn prop_config(cases: u64) -> std.prop.Config {
     let mut cfg = std.prop.config()
     cfg.cases = cases
     cfg.case_steps = 50000000
-    std.prop.check(cfg, g, law)
+    cfg
 }
 
 fn truncate_bytes_for_bits(data: Bytes, cut_bits: u64) -> Bytes {
@@ -120,8 +116,8 @@ fn law_bit_stream_round_trip() -> Result[(), ()] {
         || write_bits64(mut w_err, 16, 4) != Error(OutOfRange) {
         fail("writer failed to refuse invalid bit count or out-of-range bits")
     }
-    check_prop(
-        200,
+    std.prop.check(
+        prop_config(200),
         bit_ops_gen(),
         fn(ops: List[BitOp]) -> Result[(), String] {
             let mut w = writer()
@@ -292,8 +288,8 @@ fn law_bounded_int_exact_bits_and_refusals() -> Result[(), ()] {
         || write_uint(mut wi, 5, 10, 4) != Error(InvalidRange) {
         fail("bounded int write failed to refuse min > max")
     }
-    check_prop(
-        300,
+    std.prop.check(
+        prop_config(300),
         int_case_gen(),
         fn(c: IntCase) -> Result[(), String] {
             let umin: u64 = int.truncate(c.min)
@@ -342,8 +338,8 @@ fn law_bounded_int_exact_bits_and_refusals() -> Result[(), ()] {
             Ok(())
         },
     )?
-    check_prop(
-        200,
+    std.prop.check(
+        prop_config(200),
         uint_case_gen(),
         fn(c: UintCase) -> Result[(), String] {
             let range = c.max - c.min
@@ -497,8 +493,8 @@ fn law_aligned_forms_and_byte_cursors() -> Result[(), ()] {
         || bw_put_u48_le(mut bw_of, 0x1000000000000u64) != Error(OutOfRange) {
         fail("u24/u48 failed to refuse overflow")
     }
-    check_prop(
-        150,
+    std.prop.check(
+        prop_config(150),
         aligned_case_gen(),
         fn(c: AlignedCase) -> Result[(), String] {
             // 1. Bit Writer/Reader with arbitrary unaligned prefix and tail.
@@ -741,8 +737,8 @@ fn law_varint_dwarf5_and_zigzag() -> Result[(), ()] {
         || br_read_sleb128(mut br_ov2) != Error(Overflow) {
         fail("LEB128 decoder failed to refuse 10th-byte 64-bit overflow")
     }
-    check_prop(
-        250,
+    std.prop.check(
+        prop_config(250),
         varint_case_gen(),
         fn(c: VarintCase) -> Result[(), String] {
             // Zig-zag bijection.
@@ -892,8 +888,8 @@ fn law_quantized_float_error_and_refusals() -> Result[(), ()] {
         || bits_written(we) != 0 {
         fail("write_float failed to refuse NaN, Inf, out-of-range, or invalid spec cleanly")
     }
-    check_prop(
-        300,
+    std.prop.check(
+        prop_config(300),
         quant_case_gen(),
         fn(c: QuantCase) -> Result[(), String] {
             let Ok(spec) = float_spec(c.min, c.max, c.res) else {
@@ -1054,8 +1050,8 @@ fn law_quaternion_smallest_three_bounds() -> Result[(), ()] {
                     | bitpack.ZeroQuaternion,
             ) => fail("read_quat failed to refuse corrupt sum_sq > 1.0 payload"),
     }
-    check_prop(
-        300,
+    std.prop.check(
+        prop_config(300),
         quat_case_gen(),
         fn(c: QuatCase) -> Result[(), String] {
             let Ok(step_f32) = quat_step(c.bits) else {
@@ -1218,8 +1214,8 @@ fn law_baseline_delta_savings_and_round_trip() -> Result[(), ()] {
     if !float.eq(f_got, (3.25 : f32)) || !float.eq(q_got.w, (1.0 : f32)) {
         fail("unchanged baseline float/quat returned wrong value")
     }
-    check_prop(
-        300,
+    std.prop.check(
+        prop_config(300),
         delta_case_gen(),
         fn(c: DeltaCase) -> Result[(), String] {
             // 1. Plain baseline_int (1 bit unchanged).
@@ -1336,8 +1332,8 @@ fn law_symbol_model_round_trip_and_refusals() -> Result[(), ()] {
     if read_symbol(mut rs, model(42, 5)) != Error(OutOfRange) {
         fail("read_symbol failed to refuse smuggled symbol above model_max")
     }
-    check_prop(
-        250,
+    std.prop.check(
+        prop_config(250),
         symbol_case_gen(),
         fn(c: SymbolCase) -> Result[(), String] {
             let m = model(c.id, c.max_symbol)
@@ -1453,8 +1449,8 @@ fn read_packet(mut r: Reader, raw_len: u64) -> Result[(), Error] {
 /// when a stream is cut at any bit position (or byte position on ByteReader).
 @test
 fn law_truncation_every_bit_position_refused() -> Result[(), ()] {
-    check_prop(
-        60,
+    std.prop.check(
+        prop_config(60),
         packet_gen(),
         fn(p: StreamPacket) -> Result[(), String] {
             let mut w = writer()
@@ -1565,8 +1561,8 @@ fn law_writer_reset_zero_alloc_and_parity() -> Result[(), ()] {
         rot: quat((0.0 : f32), (0.0 : f32), (0.0 : f32), (1.0 : f32)),
         err: OutOfRange,
     )
-    check_prop(
-        120,
+    std.prop.check(
+        prop_config(120),
         packet_gen(),
         fn(p: StreamPacket) -> Result[(), String] {
             // Fresh reference encoding.
@@ -1824,8 +1820,8 @@ fn law_float_spec_exact_grid_fast_path_matches_search() -> Result[(), ()] {
         fail("half-step-around-zero grid disagreed with search oracle on tiny negative value")
     }
     // 3. Random exact power-of-2 grids and random values between grid points.
-    check_prop(
-        400,
+    std.prop.check(
+        prop_config(400),
         exact_grid_case_gen(),
         fn(c: ExactGridCase) -> Result[(), String] {
             let Ok(spec) = float_spec(c.min, c.max, c.res) else {
@@ -2208,6 +2204,115 @@ fn rolling_matches_fresh_radix_expansion_at_every_width() -> Result[(), ()] {
                     assert(key == expected && pack_window(shape, window) == Ok(expected))
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn law_read_fields_against_individual_bits() -> Result[(), ()] {
+    let raw = b"\xff\xa5\x1c\x38\x7e\x80\x42\xe7\x59\xf6\x03\x9b\xff"
+    for n in 0u64 .. 12 {
+        let data = list.slice(raw, 1, n + 1)
+        for start in 0u64 .. 16 {
+            for width in 0u64 .. 65 {
+                let end = start + width
+                if end > n * 8 {
+                    break
+                }
+                let mut expected = 0u64
+                for bit in start .. end {
+                    let byte: u64 = int.widen(data[bit / 8])
+                    expected |= ((byte >> (bit % 8)) & 1) << (bit - start)
+                }
+                let mut r = result.unwrap(reader_bits(data, end))
+                let _ = result.unwrap(read_bits(mut r, int.narrow(start)))
+                assert(read_bits64(mut r, int.narrow(width)) == Ok(expected))
+                assert(bits_read(r) == end && !is_failed(r))
+                assert(read_bits64(mut r, 0) == Ok(0u64))
+                assert(read_bool(mut r) == Error(Truncated))
+                assert(read_bits64(mut r, 0) == Error(Truncated))
+                assert(bits_read(r) == end && is_failed(r))
+                if width > 0 {
+                    let mut short = result.unwrap(reader_bits(data, end - 1))
+                    let _ = result.unwrap(read_bits(mut short, int.narrow(start)))
+                    assert(read_bits64(mut short, int.narrow(width)) == Error(Truncated))
+                    assert(bits_read(short) == start && is_failed(short))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn law_delta_codes_across_word_boundaries() -> Result[(), ()] {
+    for (
+        width,
+        value,
+        wire,
+    ) in [
+        (62u32, -2305843009213693952i64, b"\xfd\xff\xff\xff\xff\xff\xff\xff"),
+        (63u32, -4611686018427387904i64, b"\xfd\xff\xff\xff\xff\xff\xff\xff\x01"),
+        (63u32, I64_MAX, b"\xff\xff\xff\xff\xff\xff\xff\xff\x03"),
+        (0u32, I64_MAX, b"\xff\xff\xff\xff\xff\xff\xff\xff\x01"),
+    ] {
+        let mut w = writer()
+        assert(write_delta_int_model(mut w, value, 0, I64_MIN, I64_MAX, width, 7) == Ok(()))
+        assert(finish(take w) == wire)
+        let mut r = reader(wire)
+        assert(read_delta_int_model(mut r, 0, I64_MIN, I64_MAX, width, 7) == Ok(value))
+    }
+    let raw = b"\x01"
+    let mut r = reader(raw)
+    assert(read_delta_int(mut r, I64_MAX, I64_MIN, I64_MAX, 5) == Error(OutOfRange))
+    assert(bits_read(r) == 7 && is_failed(r))
+    assert(read_bool(mut r) == Error(Truncated))
+    Ok(())
+}
+
+@test
+fn law_quantized_high_codes_and_spares() -> Result[(), ()] {
+    let spec = result.unwrap(float_spec(0.0, 1.0, 3.0 / 4294967296.0))
+    assert(float_spec_steps(spec) == 0xaaaaaaabu64)
+    let wire = b"\x56\x55\x55\x95\xab\xaa\xaa\xaa\xff\xff\xff\xff"
+    let mut w = writer()
+    assert(write_float_spec(mut w, 0.875, spec) == Ok(()))
+    assert(write_float_spec(mut w, 1.0, spec) == Ok(()))
+    assert(finish(take w) == list.slice(wire, 0, 8))
+    let mut r = reader(wire)
+    assert(float.to_bits32(result.unwrap(read_float_spec(mut r, spec))) == 0x3f600000u32)
+    assert(float.to_bits32(result.unwrap(read_float_spec(mut r, spec))) == 0x3f800000u32)
+    let Error(spare) = read_float_spec(mut r, spec) else {
+        fail("admitted a spare quantization code")
+    }
+    assert(spare == OutOfRange && bits_read(r) == 96 && is_failed(r))
+    Ok(())
+}
+
+@test
+fn law_quaternion_failed_field_position() -> Result[(), ()] {
+    let data = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+    for width in 4u64 .. 25 {
+        let total = 2 + 3 * width
+        for cut in 0u64 .. total + 1 {
+            let mut r = result.unwrap(reader_bits(data, 7 + cut))
+            assert(read_bits(mut r, 7) == Ok(127u32))
+            let Error(reason) = read_quat(mut r, int.narrow(width)) else {
+                fail("accepted three maximal quaternion components")
+            }
+            if cut == total {
+                assert(reason == OutOfRange)
+            } else {
+                assert(reason == Truncated)
+            }
+            let consumed = if cut < 2 {
+                0u64
+            } else {
+                2 + ((cut - 2) / width) * width
+            }
+            assert(bits_read(r) == 7 + consumed && is_failed(r))
+            assert(read_bool(mut r) == Error(Truncated))
         }
     }
     Ok(())

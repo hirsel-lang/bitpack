@@ -154,7 +154,7 @@ pub fn read_uleb128(mut r: Reader) -> Result[u64, Error] noalloc {
     }
     let top: u64 = int.widen(read_u8(mut r)?)
     if top > 1 {
-        r.failed = true
+        r.cursor.failed = true
         return Error(Overflow)
     }
     Ok(value | (top << 63))
@@ -184,7 +184,7 @@ pub fn read_sleb128(mut r: Reader) -> Result[i64, Error] noalloc {
         let shift = i * 7
         if i == 9 {
             if byte != 0x00u8 && byte != 0x7Fu8 {
-                r.failed = true
+                r.cursor.failed = true
                 return Error(Overflow)
             }
             let top: u64 = int.widen(byte & 1u8)
@@ -200,7 +200,7 @@ pub fn read_sleb128(mut r: Reader) -> Result[i64, Error] noalloc {
             return Ok(int.truncate(result))
         }
     }
-    r.failed = true
+    r.cursor.failed = true
     Error(Overflow)
 }
 

@@ -153,7 +153,7 @@ fn quant_point(spec: FloatSpec, q: u64, steps: u64) -> f32 noalloc {
     if q >= steps {
         return spec.max
     }
-    let q_f: f64 = float.from_int(q)
+    let q_f: f64 = float.from_int((int.truncate(q) : u32))
     let t = q_f / spec.steps_f
     let decoded64 = spec.min64 + t * spec.span64
     float.narrow(decoded64)
@@ -173,9 +173,9 @@ fn encode_quant_code(value: f32, spec: FloatSpec) -> Result[u64, Error] noalloc 
     let val64 = float.widen(value)
     let norm = (val64 - spec.min64) / spec.span64
     let scaled = norm * spec.steps_f
-    let conv: Result[u64, FloatError] = float.to_int(scaled + 0.5)
-    let est = match conv {
-        Ok(v) => v,
+    let conv: Result[u32, FloatError] = float.to_int(scaled + 0.5)
+    let est: u64 = match conv {
+        Ok(v) => int.widen(v),
         Error(_) => steps,
     }
     if spec.exact_grid {
@@ -212,7 +212,7 @@ pub fn write_float_spec(mut w: Writer, value: f32, spec: FloatSpec) -> Result[()
 /// Reads a quantized `f32` using a precomputed `FloatSpec` via `read_symbol`.
 /// Refuses past-end reads with `Truncated` and smuggled codes above `steps` with `OutOfRange`.
 pub fn read_float_spec(mut r: Reader, spec: FloatSpec) -> Result[f32, Error] noalloc {
-    let q = read_symbol(mut r, spec.sym)?
+    let q = read_code(r.data, mut r.cursor, spec.sym)?
     Ok(decode_quant_f32(spec, q))
 }
 

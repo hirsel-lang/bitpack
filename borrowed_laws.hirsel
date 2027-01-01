@@ -58,8 +58,8 @@ fn joined(a: Bytes, b: Bytes) -> Bytes {
 /// or that counts the prefix in `bits_written` or `bw_len` alignment.
 @test
 fn law_writers_on_a_buffer_keep_the_prefix_and_append_a_fresh_stream() -> Result[(), ()] {
-    check_prop(
-        300,
+    std.prop.check(
+        prop_config(300),
         prefixed_gen(),
         fn(c: Prefixed) -> Result[(), String] {
             let mut fresh = writer()
@@ -132,8 +132,8 @@ fn viewed_gen() -> std.prop.Gen[Viewed] {
 /// from the copying read.
 @test
 fn law_read_bytes_view_reads_and_refuses_as_read_bytes() -> Result[(), ()] {
-    check_prop(
-        400,
+    std.prop.check(
+        prop_config(400),
         viewed_gen(),
         fn(v: Viewed) -> Result[(), String] {
             let mut copied = reader(v.data)
