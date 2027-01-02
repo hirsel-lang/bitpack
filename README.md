@@ -1,6 +1,6 @@
 # hirsel.ai/bitpack
 
-Bit-level wire packer, bounded integers, byte-aligned cursors, DWARF 5 LEB128 and zig-zag varints, quantized `f32` values, smallest-three unit quaternions, and baseline deltas, and bounded byte queues in Hirsel.
+Bit-level wire packer, bounded integers, byte-aligned cursors, DWARF 5 LEB128 and zig-zag varints, quantized `f32` values, smallest-three unit quaternions, baseline deltas, and bounded byte queues in Hirsel.
 
 Pure Hirsel, `authority: []`, depending only on `std@1`.
 
@@ -60,6 +60,7 @@ bytes only when the accepted prefix needs reclaimed tail space.
 - `error.hirsel` — `Error` refusals and `bits_required` helpers.
 - `stream.hirsel` — `Writer`, `Reader`, 32-bit LE word bit packing, `reader_bits`.
 - `model.hirsel` — Named symbol `Model` (`write_symbol`/`read_symbol`, fixed-width v1 backend ready for rANS).
+- `rolling.hirsel` — Zero-allocation rolling symbol keys (`rolling_key`, `pack_window`, `push_symbol`, `mask`) for 1–8 bits per symbol up to 64 bits per window.
 - `bounded.hirsel` — `write_bool`/`read_bool`, `write_int`/`read_int`, `write_uint`/`read_uint` (and `*_model` variants).
 - `aligned.hirsel` — `write_align`/`read_align`, `write_bytes`/`read_bytes`, `u8`/`u16`/`u24`/`u32`/`u48`/`u64`/`i16`/`i32`/`i64`/`f32`/`f64`, and standalone `ByteWriter`/`ByteReader` cursors.
 - `cursor.hirsel` — Bounded, non-sticky byte windows.
